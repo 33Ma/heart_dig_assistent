@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sqlite3
 
 from PySide6.QtCore import QPointF, QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -31,7 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from algorithm.dataset import DEFAULT_DATA_PATH
-from core.auth import DEMO_ACCOUNT, DEMO_PASSWORD, authenticate
+from core.auth import DEMO_ACCOUNT, DEMO_PASSWORD, authenticate, register_account
 
 from ui.dashboard_data import DashboardData, retheme_dashboard
 from ui.data_loader import DataLoader
@@ -142,6 +143,7 @@ class LoginPage(QWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = QSettings("CardioScope", "HeartIndicatorSystem")
+        self._registering = False
         self._build_ui()
         self._load_saved_account()
 
@@ -158,7 +160,7 @@ class LoginPage(QWidget):
         shadow.setOffset(0, 16)
         shadow.setColor(QColor(16, 35, 63, 38))
         self.card.setGraphicsEffect(shadow)
-        root.addWidget(self.card)
+        root.addWidget(self.card, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addStretch(1)
 
         card_layout = QVBoxLayout(self.card)
@@ -186,21 +188,21 @@ class LoginPage(QWidget):
         secure_layout.setContentsMargins(9, 0, 9, 0)
         secure_layout.setSpacing(5)
         secure_layout.addWidget(IconWidget("shield", 12, COLORS["primary"]))
-        secure_text = QLabel("安全登录")
-        secure_text.setObjectName("secureText")
-        secure_layout.addWidget(secure_text)
+        self.secure_text = QLabel("安全登录")
+        self.secure_text.setObjectName("secureText")
+        secure_layout.addWidget(self.secure_text)
         brand_row.addWidget(secure_pill)
         card_layout.addLayout(brand_row)
 
         card_layout.addSpacing(25)
 
-        title = QLabel("欢迎回来")
-        title.setObjectName("loginTitle")
-        subtitle = QLabel("登录以查看最新心脏健康分析")
-        subtitle.setObjectName("loginSubtitle")
-        card_layout.addWidget(title)
+        self.title = QLabel("欢迎回来")
+        self.title.setObjectName("loginTitle")
+        self.subtitle = QLabel("登录以查看最新心脏健康分析")
+        self.subtitle.setObjectName("loginSubtitle")
+        card_layout.addWidget(self.title)
         card_layout.addSpacing(7)
-        card_layout.addWidget(subtitle)
+        card_layout.addWidget(self.subtitle)
 
         card_layout.addSpacing(20)
 
@@ -218,21 +220,19 @@ class LoginPage(QWidget):
         self.password_tab.setCursor(Qt.CursorShape.PointingHandCursor)
         self.password_tab.clicked.connect(self._select_password_mode)
 
-        self.code_tab = QPushButton("验证码登录")
-        self.code_tab.setObjectName("modeTab")
-        self.code_tab.setCheckable(True)
-        self.code_tab.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.register_tab = QPushButton("账号注册")
+        self.register_tab.setObjectName("modeTab")
+        self.register_tab.setCheckable(True)
+        self.register_tab.setCursor(Qt.CursorShape.PointingHandCursor)
 
         self.mode_group = QButtonGroup(self)
         self.mode_group.setExclusive(True)
         self.mode_group.addButton(self.password_tab)
-        self.mode_group.addButton(self.code_tab)
-        self.code_tab.clicked.connect(
-            lambda: self._show_development("验证码登录", reset_mode=True)
-        )
+        self.mode_group.addButton(self.register_tab)
+        self.register_tab.clicked.connect(self._select_register_mode)
 
         tabs_layout.addWidget(self.password_tab, 1)
-        tabs_layout.addWidget(self.code_tab, 1)
+        tabs_layout.addWidget(self.register_tab, 1)
         card_layout.addWidget(tabs)
 
         self.message = QLabel("")
@@ -278,12 +278,30 @@ class LoginPage(QWidget):
         self.password_field.action_clicked.connect(
             self.password_field.toggle_password_visibility
         )
-        self.password_field.return_pressed.connect(self._attempt_login)
+        self.password_field.return_pressed.connect(self._password_return_pressed)
         card_layout.addWidget(self.password_field)
+
+        self.confirm_section = QWidget()
+        confirm_layout = QVBoxLayout(self.confirm_section)
+        confirm_layout.setContentsMargins(0, 12, 0, 0)
+        confirm_layout.setSpacing(7)
+        confirm_label = QLabel("确认密码")
+        confirm_label.setObjectName("fieldLabel")
+        confirm_layout.addWidget(confirm_label)
+        self.confirm_field = LoginField(
+            "lock", "请再次输入密码", password=True, action_icon="eye"
+        )
+        self.confirm_field.action_button.setToolTip("显示密码")
+        self.confirm_field.action_clicked.connect(self.confirm_field.toggle_password_visibility)
+        self.confirm_field.return_pressed.connect(self._submit)
+        confirm_layout.addWidget(self.confirm_field)
+        self.confirm_section.hide()
+        card_layout.addWidget(self.confirm_section)
 
         card_layout.addSpacing(11)
 
-        options_row = QHBoxLayout()
+        self.options = QWidget()
+        options_row = QHBoxLayout(self.options)
         options_row.setContentsMargins(0, 0, 0, 0)
         self.remember = QCheckBox("保持登录 7 天")
         self.remember.setObjectName("rememberCheck")
@@ -293,7 +311,7 @@ class LoginPage(QWidget):
         device_label = QLabel("仅限当前设备")
         device_label.setObjectName("deviceHint")
         options_row.addWidget(device_label)
-        card_layout.addLayout(options_row)
+        card_layout.addWidget(self.options)
 
         card_layout.addSpacing(15)
 
@@ -306,50 +324,21 @@ class LoginPage(QWidget):
         )
         self.login_button.setIconSize(QPixmap(17, 17).size())
         self.login_button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        self.login_button.clicked.connect(self._attempt_login)
+        self.login_button.clicked.connect(self._submit)
         card_layout.addWidget(self.login_button)
 
         card_layout.addSpacing(15)
 
-        divider_row = QHBoxLayout()
-        divider_row.setSpacing(12)
-        left_line = QFrame()
-        left_line.setObjectName("divider")
-        left_line.setFixedHeight(1)
-        right_line = QFrame()
-        right_line.setObjectName("divider")
-        right_line.setFixedHeight(1)
-        other_text = QLabel("其他登录方式")
-        other_text.setObjectName("dividerText")
-        divider_row.addWidget(left_line, 1)
-        divider_row.addWidget(other_text)
-        divider_row.addWidget(right_line, 1)
-        card_layout.addLayout(divider_row)
+        self.demo_hint = QLabel(f"演示账号：{DEMO_ACCOUNT} / {DEMO_PASSWORD}")
+        self.demo_hint.setObjectName("demoHint")
+        self.demo_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        card_layout.addWidget(self.demo_hint)
 
-        card_layout.addSpacing(13)
-
-        self.sso_button = QPushButton("使用机构账号 SSO 登录")
-        self.sso_button.setObjectName("secondaryButton")
-        self.sso_button.setFixedHeight(50)
-        self.sso_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.sso_button.setIcon(
-            QIcon(make_icon_pixmap("building", 17, COLORS["text_secondary"]))
-        )
-        self.sso_button.setIconSize(QPixmap(17, 17).size())
-        self.sso_button.clicked.connect(lambda: self._show_development("机构账号 SSO 登录"))
-        card_layout.addWidget(self.sso_button)
-
-        card_layout.addSpacing(16)
-
-        demo_hint = QLabel(f"演示账号：{DEMO_ACCOUNT} / {DEMO_PASSWORD}")
-        demo_hint.setObjectName("demoHint")
-        demo_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        card_layout.addWidget(demo_hint)
-
-        footer = QLabel("首次使用？请联系管理员开通账号")
-        footer.setObjectName("cardFooter")
-        footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        card_layout.addWidget(footer)
+        self.footer = QLabel("首次使用？点击「账号注册」创建本机账号")
+        self.footer.setObjectName("cardFooter")
+        self.footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.footer.setWordWrap(True)
+        card_layout.addWidget(self.footer)
 
         self.theme_button = QToolButton(self)
         self.theme_button.setObjectName("loginThemeToggle")
@@ -432,7 +421,97 @@ class LoginPage(QWidget):
         self.password_field.set_focus()
 
     def _select_password_mode(self) -> None:
-        self.password_tab.setChecked(True)
+        self._set_mode(False)
+
+    def _select_register_mode(self) -> None:
+        self._set_mode(True)
+
+    def _set_mode(self, registering: bool) -> None:
+        if self._registering == registering:
+            return
+        self._registering = registering
+        self.register_tab.setChecked(registering)
+        self.password_tab.setChecked(not registering)
+        self.confirm_section.setVisible(registering)
+        self.options.setVisible(not registering)
+        self.forgot_button.setVisible(not registering)
+        self.demo_hint.setVisible(not registering)
+        self.secure_text.setText("账号注册" if registering else "安全登录")
+        self.title.setText("创建账号" if registering else "欢迎回来")
+        self.subtitle.setText(
+            "注册后即可登录心脏指标分析系统" if registering else "登录以查看最新心脏健康分析"
+        )
+        self.account_field.line_edit.setPlaceholderText(
+            "3–64 位字母、数字或 . _ - @" if registering else "请输入邮箱、手机号或工号"
+        )
+        self.password_field.line_edit.setPlaceholderText(
+            "8–128 位，须包含字母和数字" if registering else "请输入登录密码"
+        )
+        self.login_button.setText("创建账号" if registering else "安全登录")
+        self.footer.setText(
+            "账号仅在本机使用，注册后返回登录"
+            if registering else "首次使用？点击「账号注册」创建本机账号"
+        )
+        self.message.hide()
+        self.account_field.set_invalid(False)
+        for field in (self.password_field, self.confirm_field):
+            field.clear()
+            field.set_invalid(False)
+            if field.line_edit.echoMode() == QLineEdit.EchoMode.Normal:
+                field.toggle_password_visibility()
+        self.account_field.set_focus()
+
+    def _password_return_pressed(self) -> None:
+        if self._registering:
+            self.confirm_field.set_focus()
+        else:
+            self._submit()
+
+    def _submit(self) -> None:
+        if not self.login_button.isEnabled():
+            return
+        if self._registering:
+            self._attempt_register()
+        else:
+            self._attempt_login()
+
+    def _attempt_register(self) -> None:
+        account = self.account_field.text()
+        password = self.password_field.line_edit.text()
+        confirmation = self.confirm_field.line_edit.text()
+        for field in (self.account_field, self.password_field, self.confirm_field):
+            field.set_invalid(False)
+        for field, value, message in (
+            (self.account_field, account, "请输入注册账号"),
+            (self.password_field, password, "请设置登录密码"),
+            (self.confirm_field, confirmation, "请再次输入密码"),
+        ):
+            if not value:
+                self._set_message(message)
+                field.set_focus()
+                field.set_invalid(True)
+                return
+        if password != confirmation:
+            self._set_message("两次输入的密码不一致，请重新确认")
+            self.confirm_field.set_focus()
+            self.confirm_field.set_invalid(True)
+            return
+
+        self.login_button.setEnabled(False)
+        try:
+            account = register_account(account, password)
+        except ValueError as exc:
+            self._set_message(str(exc))
+            return
+        except (OSError, sqlite3.Error):
+            self._set_message("账号保存失败，请检查本机存储权限或稍后重试")
+            return
+        finally:
+            self.login_button.setEnabled(True)
+        self._select_password_mode()
+        self.account_field.set_text(account)
+        self._set_message("注册成功，请输入密码登录", "info")
+        self.password_field.set_focus()
 
     def _set_message(self, text: str, state: str = "error") -> None:
         self.message.setText(text)
@@ -443,7 +522,7 @@ class LoginPage(QWidget):
 
     def _attempt_login(self) -> None:
         account = self.account_field.text()
-        password = self.password_field.text()
+        password = self.password_field.line_edit.text()
         self.account_field.set_invalid(False)
         self.password_field.set_invalid(False)
 
@@ -457,10 +536,15 @@ class LoginPage(QWidget):
             self._set_message("请输入登录密码")
             self.password_field.set_focus()
             return
-        if not authenticate(account, password):
+        try:
+            authenticated = authenticate(account, password)
+        except (OSError, sqlite3.Error):
+            self._set_message("账号读取失败，请检查本机存储权限或稍后重试")
+            return
+        if not authenticated:
             self.account_field.set_invalid(True)
             self.password_field.set_invalid(True)
-            self._set_message("账号或密码错误，请使用页面下方的演示账号")
+            self._set_message("账号或密码错误，请检查后重试")
             self.password_field.set_focus()
             return
 
@@ -476,9 +560,7 @@ class LoginPage(QWidget):
         self.login_button.setText("正在进入工作台")
         self.authenticated.emit(account)
 
-    def _show_development(self, feature: str, *, reset_mode: bool = False) -> None:
-        if reset_mode:
-            self.password_tab.setChecked(True)
+    def _show_development(self, feature: str) -> None:
         QMessageBox.information(self, "开发中", f"{feature}功能开发中，敬请期待。")
 
 
@@ -545,14 +627,22 @@ class Widget(QWidget):
         sample_dataset = old_dashboard._sample_dataset
         login_account = old_login.account_field.text()
         login_password = old_login.password_field.line_edit.text()
+        registering = old_login._registering
+        confirmation = old_login.confirm_field.line_edit.text()
+        login_message = old_login.message.text() if not old_login.message.isHidden() else ""
+        message_state = old_login.message.property("state")
         remember = old_login.remember.isChecked()
 
         self._root_layout.removeWidget(self.stack)
         self.stack.deleteLater()
         self._build_pages()
 
+        self.login_page._set_mode(registering)
         self.login_page.account_field.set_text(login_account)
         self.login_page.password_field.set_text(login_password)
+        self.login_page.confirm_field.set_text(confirmation)
+        if login_message:
+            self.login_page._set_message(login_message, message_state)
         self.login_page.remember.setChecked(remember)
         if showing_dashboard:
             self.dashboard.set_account(account)
@@ -670,7 +760,7 @@ class Widget(QWidget):
             border-radius: 28px;
         }}
         QLabel#brandName {{
-            color: {COLORS["navy"]};
+            color: {COLORS["text"]};
             font-size: 18px;
             font-weight: 700;
         }}
@@ -706,6 +796,7 @@ class Widget(QWidget):
         QPushButton#modeTab {{
             background: transparent;
             border: none;
+            min-height: 38px;
             border-radius: 9px;
             color: {COLORS["text_secondary"]};
             font-size: 13px;
@@ -817,26 +908,6 @@ class Widget(QWidget):
         }}
         QPushButton#primaryButton:disabled {{
             background: {COLORS["primary_disabled"]};
-        }}
-        QFrame#divider {{
-            background: {COLORS["border"]};
-            border: none;
-        }}
-        QLabel#dividerText {{
-            color: {COLORS["text_muted"]};
-            font-size: 10px;
-        }}
-        QPushButton#secondaryButton {{
-            background: {COLORS["surface"]};
-            color: {COLORS["text"]};
-            border: 1px solid {COLORS["border"]};
-            border-radius: 12px;
-            font-size: 13px;
-            font-weight: 600;
-        }}
-        QPushButton#secondaryButton:hover {{
-            background: {COLORS["input"]};
-            border-color: {COLORS["border_strong"]};
         }}
         QLabel#demoHint {{
             color: {COLORS["primary"]};
