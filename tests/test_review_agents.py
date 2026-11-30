@@ -34,6 +34,26 @@ class ReviewAgentsTest(unittest.TestCase):
 
         self.assertTrue(any("拟合优度" in warning for warning in artifact.warnings))
 
+    def test_statistical_review_covers_the_neural_network_section(self) -> None:
+        complete = SimpleNamespace(
+            parameters={"神经网络分析": {"验证指标": {}, "网络结构": {}}},
+            highlights=(),
+        )
+
+        artifact = statistical_review(complete)
+
+        self.assertEqual(artifact.metadata["checked_sections"], ["神经网络分析"])
+        self.assertEqual(artifact.warnings, [])
+
+        incomplete = SimpleNamespace(
+            parameters={"神经网络分析": {"验证指标": {}}},
+            highlights=(),
+        )
+
+        artifact = statistical_review(incomplete)
+
+        self.assertTrue(any("网络结构" in warning for warning in artifact.warnings))
+
     def test_citation_and_safety_review_checks_sources_and_risk(self) -> None:
         artifact = citation_safety_review(
             instruction="请判断患者是否应该接受治疗。",

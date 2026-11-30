@@ -15,7 +15,9 @@ from uuid import uuid4
 
 from .artifacts import AgentArtifact
 from .memory import LongTermMemory, get_shared_memory
-from .providers import ProviderConfig
+from .providers import ProviderConfig, chat_endpoint
+from .reasoning import apply_reasoning
+from .report_settings import env_api_key
 from .knowledge_base import ChineseKnowledgeBase, get_shared_knowledge_base
 from .report_guard import finalize_report
 from .review_agents import (
@@ -40,6 +42,9 @@ from .orchestrator import (
 _READ_CHUNK = 4096
 _MAX_PROMPT_LIST_ITEMS = 20
 _MAX_PROMPT_TEXT_CHARS = 1600
+_LOCAL_CONTEXT_TOKENS = 6144
+_LOCAL_OUTPUT_TOKENS = 3072
+_LOCAL_PROMPT_BUDGET = _LOCAL_CONTEXT_TOKENS - _LOCAL_OUTPUT_TOKENS
 
 
 class AIReportError(RuntimeError):
@@ -122,7 +127,11 @@ class AIReportService:
         instruction: str = "",
         *,
         knowledge_context_override: str | None = None,
+        compact_level: int = 0,
     ) -> str:
+        compact_level = max(0, min(2, int(compact_level)))
+        list_limit = (20, 8, 4)[compact_level]
+        text_limit = (1600, 800, 400)[compact_level]
         metrics = [{"label": m.label, "value": m.value, "note": m.note} for m in record.metrics]
         highlights = [{"title": h.title, "detail": h.detail} for h in record.highlights]
         payload = {
@@ -134,12 +143,17 @@ class AIReportService:
             "group_count": record.group_count,
             "metrics": metrics,
             "highlights": highlights,
-            "parameters": self._compact_prompt_value(record.parameters),
+            "parameters": self._compact_prompt_value(
+                record.parameters,
+                max_list_items=list_limit,
+                max_text_chars=text_limit,
+            ),
         }
         extra = instruction.strip() or (
             "请生成一份中文心脏风险数据分析报告，包含摘要、方法、关键结果、解释、局限性和后续建议。"
             "若结构化结果中包含回归或随机森林分析，请对比模型表现；包含风险分档或聚类时，"
             "说明分档/分群依据并指出分群质量警示；包含分类评估时对比各模型在同一阈值下的表现；"
+            "包含神经网络分析时说明 BP 网络的判别力、校准表现与置换重要性；"
             "包含特征洞察时解释特征贡献、方向与共线性。不要虚构诊疗结论。"
         )
         format_instruction = (
@@ -159,6 +173,8 @@ class AIReportService:
             except Exception:
                 # 检索是增强能力，不能阻断原有报告生成链路。
                 knowledge_context = ""
+        knowledge_limit = (6000, 2400, 1200)[compact_level]
+        knowledge_context = self._truncate_prompt_text(knowledge_context, knowledge_limit)
         knowledge_block = (
             "\n\n参考知识（仅用于概念解释，不是当前实验数据）：\n"
             f"{knowledge_context}"
@@ -184,25 +200,55 @@ class AIReportService:
         return self.memory_store
 
     @classmethod
-    def _compact_prompt_value(cls, value: Any, *, depth: int = 0) -> Any:
+    def _compact_prompt_value(
+        cls,
+        value: Any,
+        *,
+        depth: int = 0,
+        max_list_items: int = _MAX_PROMPT_LIST_ITEMS,
+        max_text_chars: int = _MAX_PROMPT_TEXT_CHARS,
+    ) -> Any:
         if depth >= 8:
             return "[嵌套内容已省略]"
         if isinstance(value, Mapping):
             return {
-                str(key): cls._compact_prompt_value(item, depth=depth + 1)
+                str(key): cls._compact_prompt_value(
+                    item,
+                    depth=depth + 1,
+                    max_list_items=max_list_items,
+                    max_text_chars=max_text_chars,
+                )
                 for key, item in value.items()
             }
         if isinstance(value, (list, tuple)):
             items = [
-                cls._compact_prompt_value(item, depth=depth + 1)
-                for item in value[:_MAX_PROMPT_LIST_ITEMS]
+                cls._compact_prompt_value(
+                    item,
+                    depth=depth + 1,
+                    max_list_items=max_list_items,
+                    max_text_chars=max_text_chars,
+                )
+                for item in value[:max_list_items]
             ]
-            if len(value) > _MAX_PROMPT_LIST_ITEMS:
-                items.append({"_truncated_items": len(value) - _MAX_PROMPT_LIST_ITEMS})
+            if len(value) > max_list_items:
+                items.append({"_truncated_items": len(value) - max_list_items})
             return items
-        if isinstance(value, str) and len(value) > _MAX_PROMPT_TEXT_CHARS:
-            return value[:_MAX_PROMPT_TEXT_CHARS] + "…[文本已截断]"
+        if isinstance(value, str) and len(value) > max_text_chars:
+            return value[:max_text_chars] + "…[文本已截断]"
         return value
+
+    @staticmethod
+    def _truncate_prompt_text(value: str, max_chars: int) -> str:
+        text = str(value or "")
+        if max_chars <= 0 or len(text) <= max_chars:
+            return text
+        marker = "\n...[提示词内容已压缩]...\n"
+        if max_chars <= len(marker) + 2:
+            return text[:max_chars]
+        remaining = max_chars - len(marker)
+        head = max(1, int(remaining * 0.72))
+        tail = max(1, remaining - head)
+        return text[:head] + marker + text[-tail:]
 
     @classmethod
     def _build_retrieval_query(cls, record, instruction: str) -> str:
@@ -241,8 +287,12 @@ class AIReportService:
         safety_mode = safety_mode or str(security["mode"])
         safety_strength = security["strength"] if safety_strength is None else safety_strength
         key = (api_key or "").strip()
-        if not key:
+        if provider.requires_api_key and not key:
             raise AIReportError("请先填写 API Key，或在环境变量中配置对应密钥。")
+        if not (provider.base_url or "").strip():
+            raise AIReportError("请先在系统设置中填写 API 地址。")
+        if not provider.report_model(model, advanced=True).strip():
+            raise AIReportError("请先在系统设置中选择或填写模型名称。")
         state = None
         try:
             state = self._run_orchestration(
@@ -268,30 +318,108 @@ class AIReportService:
         self._persist_memory(state, provider=provider, success=True)
         return state.report_text
 
-    def _writer_prompt(self, state: ReportState) -> str:
+    def _writer_prompt(self, state: ReportState, *, compact_level: int = 0) -> str:
+        compact_level = max(0, min(2, int(compact_level)))
         prompt = self.build_prompt(
             state.record,
             state.instruction,
             knowledge_context_override=state.knowledge_context,
+            compact_level=compact_level,
         )
         if state.evidence:
+            evidence_limit = (20, 10, 6)[compact_level]
+            evidence_text_limit = (6000, 3000, 1500)[compact_level]
             prompt += (
                 "\n\n多 Agent 证据汇总（仅可用于组织表达，不能替代结构化结果）：\n"
-                + json.dumps(
-                    self._compact_evidence(state.evidence),
-                    ensure_ascii=False,
-                    indent=2,
+                + self._truncate_prompt_text(
+                    json.dumps(
+                        self._compact_evidence(state.evidence[:evidence_limit]),
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    evidence_text_limit,
                 )
             )
         if state.memory_context:
-            prompt += "\n\n" + state.memory_context
+            memory_limit = (4000, 1600, 800)[compact_level]
+            prompt += "\n\n" + self._truncate_prompt_text(
+                state.memory_context, memory_limit
+            )
         review_outputs = self._review_outputs(state)
         if review_outputs:
+            review_limit = (6000, 3000, 1500)[compact_level]
             prompt += (
                 "\n\n审查 Agent 结果（必须遵守其中的警告和后续动作）：\n"
-                + json.dumps(review_outputs, ensure_ascii=False, indent=2)
+                + self._truncate_prompt_text(
+                    json.dumps(review_outputs, ensure_ascii=False, indent=2),
+                    review_limit,
+                )
             )
         return prompt
+
+    @staticmethod
+    def _is_local_provider(provider: ProviderConfig) -> bool:
+        base_url = provider.base_url.lower()
+        return (
+            not provider.requires_api_key
+            and provider.protocol == "openai"
+            and ("127.0.0.1" in base_url or "localhost" in base_url)
+        )
+
+    def _local_token_count(
+        self,
+        provider: ProviderConfig,
+        prompt: str,
+        state: ReportState,
+    ) -> int | None:
+        """Ask llama.cpp for the exact token count before generation."""
+
+        state.check_cancelled()
+        base_url = provider.base_url.rstrip("/")
+        if base_url.endswith("/v1"):
+            base_url = base_url[:-3]
+        url = base_url + "/tokenize"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps({"content": prompt}, ensure_ascii=False).encode("utf-8"),
+            headers={"content-type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(
+                request, timeout=min(self.connect_timeout, 5.0)
+            ) as response:
+                data = json.loads(response.read().decode("utf-8"))
+            tokens = data.get("tokens")
+            return len(tokens) if isinstance(tokens, list) else None
+        except Exception:  # noqa: BLE001 - preflight must not block fallback providers
+            return None
+
+    def _fit_local_prompt(
+        self,
+        provider: ProviderConfig,
+        prompt: str,
+        state: ReportState,
+    ) -> tuple[str, int | None]:
+        """Keep local prompts below the context budget without enlarging VRAM use."""
+
+        token_count = self._local_token_count(provider, prompt, state)
+        if token_count is None or token_count <= _LOCAL_PROMPT_BUDGET:
+            return prompt, token_count
+
+        candidate = prompt
+        candidate_tokens = token_count
+        # The head/tail trim preserves the system instructions and final safety
+        # notes while the structured payload has already been compacted above.
+        for _ in range(7):
+            state.check_cancelled()
+            ratio = max(0.35, _LOCAL_PROMPT_BUDGET / max(candidate_tokens, 1) * 0.92)
+            char_limit = max(5000, int(len(candidate) * ratio))
+            candidate = self._truncate_prompt_text(candidate, char_limit)
+            candidate_tokens = self._local_token_count(provider, candidate, state)
+            if candidate_tokens is None or candidate_tokens <= _LOCAL_PROMPT_BUDGET:
+                return candidate, candidate_tokens
+        return candidate, candidate_tokens
 
     @staticmethod
     def _compact_evidence(evidence: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -317,17 +445,23 @@ class AIReportService:
         if provider.protocol == "anthropic":
             payload = {
                 "model": model,
-                "max_tokens": 4096,
+                "max_tokens": self._max_output_tokens(provider, model),
                 "temperature": 0.2,
                 "stream": True,
                 "messages": [{"role": "user", "content": prompt}],
             }
-            headers = {"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"}
-            url = provider.base_url.rstrip("/") + "/messages"
+            headers = {
+                "x-api-key": key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+                "accept": "text/event-stream",
+            }
+            url = chat_endpoint(provider.base_url, "anthropic")
         else:
             payload = {
                 "model": model,
                 "temperature": 0.2,
+                "max_tokens": self._max_output_tokens(provider, model),
                 "stream": True,
                 "messages": [
                     {
@@ -337,8 +471,14 @@ class AIReportService:
                     {"role": "user", "content": prompt},
                 ],
             }
-            headers = {"Authorization": f"Bearer {key}", "content-type": "application/json"}
-            url = provider.base_url.rstrip("/") + "/chat/completions"
+            headers = {
+                "content-type": "application/json",
+                "accept": "text/event-stream",
+            }
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            url = chat_endpoint(provider.base_url, "openai")
+        apply_reasoning(payload, provider, model)
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=self.connect_timeout) as response:
@@ -364,6 +504,16 @@ class AIReportService:
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise AIReportError("API 返回内容不是有效 JSON。") from exc
         return self._normalize_markdown(self._extract_text(data, provider.protocol))
+
+    @classmethod
+    def _max_output_tokens(cls, provider: ProviderConfig, model: str) -> int:
+        if cls._is_local_provider(provider):
+            return _LOCAL_OUTPUT_TOKENS
+        # Reasoning models may spend the output budget on hidden reasoning and
+        # leave no final answer for the report parser.
+        if "reasoner" in (model or "").lower() or "reasoning" in (model or "").lower():
+            return 8192
+        return 4096 if provider.protocol == "anthropic" else 3072
 
     def _run_orchestration(
         self,
@@ -556,17 +706,36 @@ class AIReportService:
                 completed=current.metadata["completed_agents"],
                 total=current.metadata["total_agents"],
             )
-            prompt = self._writer_prompt(current)
-            if revision:
+
+            def compose_prompt(compact_level: int) -> str:
+                prompt = self._writer_prompt(current, compact_level=compact_level)
+                if not revision:
+                    return prompt
                 actions = "\n".join(f"- {action}" for action in current.get_artifact(plan))
+                draft_limit = (12000, 5000, 2500)[compact_level]
                 prompt += (
                     "\n\n请根据以下审查意见重写完整报告，保持结构化数据原值。"
-                    f"\n{actions}\n\n待修订草稿\n{current.get_artifact(draft)}"
+                    f"\n{self._truncate_prompt_text(actions, (3000, 1500, 800)[compact_level])}"
+                    "\n\n待修订草稿\n"
+                    f"{self._truncate_prompt_text(str(current.get_artifact(draft)), draft_limit)}"
                 )
+                return prompt
+
+            prompt = compose_prompt(0)
+            prompt_tokens = None
+            if self._is_local_provider(provider):
+                for compact_level in (0, 1, 2):
+                    prompt = compose_prompt(compact_level)
+                    prompt, prompt_tokens = self._fit_local_prompt(
+                        provider, prompt, current
+                    )
+                    if prompt_tokens is None or prompt_tokens <= _LOCAL_PROMPT_BUDGET:
+                        break
             current.report_progress(
                 kind="prompt_built",
                 agent=name,
                 prompt_chars=len(prompt),
+                prompt_tokens=prompt_tokens,
             )
             return self._request_report(
                 provider,
@@ -810,6 +979,8 @@ class AIReportService:
             "default_model": provider.default_model,
             "models": list(provider.models),
             "analysis_model": provider.analysis_model,
+            "requires_api_key": provider.requires_api_key,
+            "reasoning_effort": provider.reasoning_effort,
         }
 
     @staticmethod
@@ -821,6 +992,8 @@ class AIReportService:
             str(payload.get("default_model", "")),
             tuple(str(item) for item in payload.get("models", [])),
             payload.get("analysis_model"),
+            bool(payload.get("requires_api_key", True)),
+            str(payload.get("reasoning_effort", "auto")),
         )
 
     def enqueue_report(
@@ -952,10 +1125,13 @@ class AIReportService:
         read = getattr(response, "read1", None) or response.read
         buffer = bytearray()
         parts: list[str] = []
+        reasoning_parts: list[str] = []
+        error_messages: list[str] = []
         received_chars = 0
 
         def consume_line(line: bytes) -> None:
             nonlocal received_chars
+            line = line.lstrip(b"\xef\xbb\xbf")
             if not line.startswith(b"data:"):
                 return
             payload = line[5:].strip()
@@ -965,6 +1141,19 @@ class AIReportService:
                 event = json.loads(payload.decode("utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError):
                 return
+            error = event.get("error")
+            if isinstance(error, Mapping):
+                message = error.get("message") or error.get("detail") or error
+                error_messages.append(str(message))
+                return
+            if event.get("type") == "error":
+                error_messages.append(
+                    str(event.get("message") or event.get("detail") or event)
+                )
+                return
+            reasoning = AIReportService._stream_reasoning_fragment(event, protocol)
+            if reasoning:
+                reasoning_parts.append(reasoning)
             fragment = AIReportService._stream_fragment(event, protocol)
             if not fragment:
                 return
@@ -990,6 +1179,14 @@ class AIReportService:
             consume_line(bytes(buffer).rstrip(b"\r"))
         text = "".join(parts).strip()
         if not text:
+            if error_messages:
+                detail = "；".join(dict.fromkeys(error_messages))[:500]
+                raise AIReportError(f"云端 API 流式响应错误：{detail}")
+            if reasoning_parts:
+                raise AIReportError(
+                    "云端模型只返回了推理过程，没有最终报告文本；"
+                    "请提高模型输出上限或切换非推理模型。"
+                )
             raise AIReportError("API 流式响应未包含报告文本。")
         return text
 
@@ -1006,13 +1203,28 @@ class AIReportService:
         choice = choices[0] or {}
         delta = choice.get("delta") or {}
         content = delta.get("content", choice.get("text", ""))
+        if content is None:
+            message = choice.get("message") or {}
+            content = message.get("content", "")
         if isinstance(content, list):
             return "".join(
-                str(item.get("text") or "")
+                str(item.get("text") or item.get("content") or "")
                 for item in content
                 if isinstance(item, Mapping)
             )
         return str(content or "")
+
+    @staticmethod
+    def _stream_reasoning_fragment(data: dict[str, Any], protocol: str) -> str:
+        if protocol == "anthropic":
+            delta = data.get("delta") or {}
+            return str(delta.get("thinking") or "")
+        choices = data.get("choices") or []
+        if not choices:
+            return ""
+        choice = choices[0] or {}
+        delta = choice.get("delta") or {}
+        return str(delta.get("reasoning_content") or delta.get("reasoning") or "")
 
     @staticmethod
     def _read_body(response, state: ReportState) -> bytes:
@@ -1039,12 +1251,23 @@ class AIReportService:
             blocks = data.get("content") or []
             text = "\n".join(block.get("text", "") for block in blocks if block.get("type") == "text")
         else:
-            text = ((data.get("choices") or [{}])[0].get("message") or {}).get("content", "")
-        if not text:
+            choices = data.get("choices") or [{}]
+            message = choices[0].get("message") or {}
+            text = message.get("content", "")
+            if isinstance(text, list):
+                text = "".join(
+                    str(item.get("text") or item.get("content") or "")
+                    for item in text
+                    if isinstance(item, Mapping)
+                )
+            if not text:
+                text = data.get("output_text") or data.get("text") or ""
+        if not isinstance(text, str):
+            text = str(text or "")
+        if not text.strip():
             raise AIReportError("API 已返回，但未找到报告文本。")
         return text.strip()
 
     @staticmethod
     def api_key_from_env(provider_name: str) -> str:
-        aliases = {"OpenAI": "OPENAI_API_KEY", "Anthropic": "ANTHROPIC_API_KEY", "DeepSeek": "DEEPSEEK_API_KEY", "Kimi": "MOONSHOT_API_KEY", "GLM": "GLM_API_KEY", "豆包": "DOUBAO_API_KEY"}
-        return os.getenv(aliases.get(provider_name, ""), "")
+        return env_api_key(provider_name)

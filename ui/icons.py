@@ -211,6 +211,12 @@ def draw_icon(
         gear.closeSubpath()
         painter.drawPath(gear)
         painter.drawEllipse(QPointF(12, 12), 3.0, 3.0)
+    elif kind == "info":
+        painter.drawEllipse(QPointF(12, 12), 8.7, 8.7)
+        painter.drawLine(QPointF(12, 10.8), QPointF(12, 16.5))
+        painter.setBrush(color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(QPointF(12, 7.7), 1.15, 1.15)
     elif kind == "search":
         painter.drawEllipse(QPointF(10.7, 10.7), 6.3, 6.3)
         painter.drawLine(QPointF(15.4, 15.4), QPointF(20.6, 20.6))

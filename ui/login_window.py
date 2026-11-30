@@ -537,6 +537,7 @@ class Widget(QWidget):
         showing_dashboard = self.stack.currentWidget() is old_dashboard
         account = old_dashboard._account
         data = old_dashboard.data
+        active_page = old_dashboard._active_page
         showing_sample_analysis = old_dashboard._sample_page is not None
         sample_regression = old_dashboard._sample_regression_result
         sample_forest = old_dashboard._sample_forest_result
@@ -565,6 +566,8 @@ class Widget(QWidget):
                     self.dashboard._show_sample_analysis(cached=True)
             else:
                 self.dashboard.show_empty()
+            if active_page == "系统设置":
+                self.dashboard._show_settings()
             self.stack.setCurrentWidget(self.dashboard)
 
     def _show_main(self, account: str) -> None:

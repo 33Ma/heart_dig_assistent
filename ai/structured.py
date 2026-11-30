@@ -9,7 +9,8 @@ from dataclasses import dataclass
 from http.client import HTTPException
 from typing import Any, Callable, Mapping
 
-from .providers import ProviderConfig
+from .providers import ProviderConfig, chat_endpoint
+from .reasoning import apply_reasoning
 from .tools import ToolRegistry
 
 
@@ -58,7 +59,7 @@ class StructuredModelClient:
         cancel_requested: Callable[[], bool] | None = None,
     ) -> Any:
         key = (api_key or "").strip()
-        if not key:
+        if provider.requires_api_key and not key:
             raise StructuredOutputError("结构化模型调用缺少 API Key")
         model = model or provider.default_model
         schema = getattr(output_schema, "json_schema", None)
@@ -76,7 +77,7 @@ class StructuredModelClient:
             raise StructuredOutputError("max_tool_rounds 不能为负数")
         if provider.protocol == "anthropic":
             messages: list[dict[str, Any]] = [{"role": "user", "content": prompt}]
-            url = provider.base_url.rstrip("/") + "/messages"
+            url = chat_endpoint(provider.base_url, "anthropic")
             headers = {
                 "x-api-key": key,
                 "anthropic-version": "2023-06-01",
@@ -87,11 +88,10 @@ class StructuredModelClient:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": prompt},
             ]
-            url = provider.base_url.rstrip("/") + "/chat/completions"
-            headers = {
-                "Authorization": f"Bearer {key}",
-                "content-type": "application/json",
-            }
+            url = chat_endpoint(provider.base_url, "openai")
+            headers = {"content-type": "application/json"}
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
         formatted_tools = self._format_tools(tools, provider.protocol) if tools else []
         for round_index in range(max_tool_rounds + 1):
             payload = self._build_payload(
@@ -264,6 +264,7 @@ class StructuredModelClient:
                 payload["response_format"] = {"type": "json_object"}
         if tools:
             payload["tools"] = tools
+        apply_reasoning(payload, provider, model)
         return payload
 
     @classmethod

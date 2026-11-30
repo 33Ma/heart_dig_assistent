@@ -14,6 +14,7 @@ from algorithm.classification import run_classification_evaluation
 from algorithm.clustering import run_clustering
 from algorithm.dataset import load_dataset
 from algorithm.feature_insight import run_feature_insight
+from algorithm.neural_network import run_neural_network
 from algorithm.random_forest import run_random_forest
 from algorithm.regression import run_logistic_regression
 from algorithm.risk_stratification import run_risk_stratification
@@ -27,12 +28,15 @@ class ReportRecordTest(unittest.TestCase):
         dataset = load_dataset()
         cls.record = build_cardio_report_record(
             load_dashboard(),
-            run_logistic_regression(dataset, predictors=("cp", "oldpeak")),
-            run_random_forest(dataset),
-            run_risk_stratification(dataset),
-            tuple(run_clustering(dataset, method=method) for method in ("kmeans", "single")),
-            run_classification_evaluation(dataset),
-            run_feature_insight(dataset),
+            regression=run_logistic_regression(dataset, predictors=("cp", "oldpeak")),
+            random_forest=run_random_forest(dataset),
+            neural=run_neural_network(dataset, repeats=2, folds=3),
+            risk=run_risk_stratification(dataset),
+            clusters=tuple(
+                run_clustering(dataset, method=method) for method in ("kmeans", "single")
+            ),
+            evaluation=run_classification_evaluation(dataset),
+            features=run_feature_insight(dataset),
         )
         cls.payload = json.dumps(cls.record.parameters, ensure_ascii=False)
 
@@ -47,6 +51,7 @@ class ReportRecordTest(unittest.TestCase):
                 "连续特征分布",
                 "回归分析",
                 "随机森林分析",
+                "神经网络分析",
                 "风险分层",
                 "无监督分群",
                 "分类评估",
@@ -64,6 +69,12 @@ class ReportRecordTest(unittest.TestCase):
         self.assertEqual(
             [item["选定簇数"] for item in parsed["无监督分群"]], [2, 2]
         )
+        neural = parsed["神经网络分析"]
+        self.assertEqual(neural["网络结构"]["隐藏层"], [32, 16])
+        self.assertEqual(neural["网络结构"]["验证方式"], "2 次重复 × 3 折分层交叉验证，重复折外概率取均值")
+        self.assertEqual(len(neural["置换重要性"]), 10)
+        self.assertIn("Platt校准", neural)
+        self.assertEqual(neural["阈值0.5分类指标"]["阈值"], 0.5)
 
     def test_highlights_cover_the_models_and_pages(self) -> None:
         titles = [highlight.title for highlight in self.record.highlights]
@@ -71,6 +82,7 @@ class ReportRecordTest(unittest.TestCase):
             "总体结果",
             "回归分析",
             "随机森林",
+            "神经网络",
             "风险分档",
             "无监督分群",
             "分类评估",

@@ -42,6 +42,7 @@ from ui.icons import BrandMark, IconWidget, draw_icon, make_icon_pixmap
 from ui.sample_analysis import sample_stylesheet, SampleAnalysisPage
 from ui.risk_stratification import RiskStratificationPage, risk_stylesheet
 from ui.feature_insight_page import FeatureInsightPage, feature_stylesheet
+from ui.settings_page import SystemSettingsPage, settings_stylesheet
 from ui.theme import COLORS, DEFAULT_FONT, rgba, theme_manager
 from algorithm.dataset import load_dataset
 from algorithm.regression import run_logistic_regression
@@ -189,6 +190,12 @@ class _ReportContextTask(QRunnable):
                     self.dataset, predictors=("cp", "oldpeak")
                 )
                 payload["forest"] = run_random_forest(self.dataset)
+            if "neural" in self.need:
+                # 神经网络只是报告的一个章节：拟合失败时不能让整份报告失败。
+                try:
+                    payload["neural"] = run_neural_network(self.dataset)
+                except Exception:  # noqa: BLE001 - section is optional
+                    pass
             if "evaluation" in self.need:
                 payload["evaluation"] = run_classification_evaluation(self.dataset)
             if "risk" in self.need:
@@ -244,6 +251,7 @@ NAV_WORKSPACE = (
     ("样本分析", "users"),
     ("风险分层", "pulse"),
     ("特征洞察", "chart"),
+    ("三维心脏", "heart"),
     ("数据导入", "upload"),
 )
 NAV_SYSTEM = (
@@ -392,7 +400,7 @@ class NavRail(QFrame):
         brand_row.addWidget(BrandMark(38))
         brand_text = QVBoxLayout()
         brand_text.setSpacing(2)
-        brand_text.addWidget(_label("CardioScope", size=16, color=COLORS["surface"], bold=True, spacing=0.2))
+        brand_text.addWidget(_label("CardioScope", size=16, color="#FFFFFF", bold=True, spacing=0.2))
         brand_text.addWidget(_label("心脏指标分析系统", size=9, color=COLORS["white_soft"], spacing=0.8))
         brand_row.addLayout(brand_text)
         brand_row.addStretch(1)
@@ -445,12 +453,12 @@ class NavRail(QFrame):
         avatar.setFixedSize(36, 36)
         avatar_layout = QHBoxLayout(avatar)
         avatar_layout.setContentsMargins(0, 0, 0, 0)
-        avatar_layout.addWidget(_icon("user", 17, COLORS["surface"]), 0, Qt.AlignmentFlag.AlignCenter)
+        avatar_layout.addWidget(_icon("user", 17, "#FFFFFF"), 0, Qt.AlignmentFlag.AlignCenter)
         account.addWidget(avatar)
 
         doctor_text = QVBoxLayout()
         doctor_text.setSpacing(1)
-        self.doctor_label = _label(data.doctor, size=12, color=COLORS["surface"], bold=True)
+        self.doctor_label = _label(data.doctor, size=12, color="#FFFFFF", bold=True)
         self.role_label = _label(data.doctor_role, size=9, color=COLORS["nav_section"])
         doctor_text.addWidget(self.doctor_label)
         doctor_text.addWidget(self.role_label)
@@ -575,7 +583,7 @@ class TopBar(QFrame):
         self.avatar.setObjectName("dbAvatar")
         self.avatar.setFixedSize(36, 36)
         self.avatar.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.avatar.setIcon(make_icon_pixmap("user", 16, COLORS["surface"]))
+        self.avatar.setIcon(make_icon_pixmap("user", 16, "#FFFFFF"))
         self.avatar.setIconSize(QSize(16, 16))
         self.avatar.setToolTip("当前账号")
         self.avatar.clicked.connect(self._show_account_menu)
@@ -964,7 +972,7 @@ class Toast(QFrame):
         layout.setContentsMargins(14, 9, 16, 9)
         layout.setSpacing(8)
         layout.addWidget(IconWidget("sparkles", 14, COLORS["success"]))
-        self.label = _label("", size=11, color=COLORS["surface"])
+        self.label = _label("", size=11, color="#FFFFFF")
         layout.addWidget(self.label)
 
         self._timer = QTimer(self)
@@ -1025,6 +1033,9 @@ class MainDashboard(QWidget):
         self._feature_loading = False
         self._feature_generation = 0
         self._report_preparing = False
+        self._settings_page = None
+        self._heart_page = None
+        self._active_page = "工作台"
 
         self.setObjectName("dbRoot")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -1100,6 +1111,8 @@ class MainDashboard(QWidget):
         self._sample_dataset = None
         self._classification_loading = False
         self._report_preparing = False
+        self._settings_page = None
+        self._active_page = "工作台"
         self._replace_content(self._dashboard_content())
 
     def show_empty(self, message: str = "") -> None:
@@ -1231,11 +1244,22 @@ class MainDashboard(QWidget):
         layout.addStretch(1)
         return content
 
-    def _replace_content(self, content: QWidget) -> None:
+    def _replace_content(self, content: QWidget, *, scroll: bool = True) -> None:
         previous = self._scroll.takeWidget()
+        if previous is not None and previous is not content:
+            if not previous.property("dbCached"):
+                shutdown = getattr(previous, "shutdown", None)
+                if callable(shutdown):
+                    shutdown()
+                previous.deleteLater()
         self._scroll.setWidget(content)
-        if previous is not None:
-            previous.deleteLater()
+        policy = (
+            Qt.ScrollBarPolicy.ScrollBarAsNeeded
+            if scroll
+            else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        self._scroll.setVerticalScrollBarPolicy(policy)
+        self._scroll.setHorizontalScrollBarPolicy(policy)
         bar = self._scroll.verticalScrollBar()
         bar.setValue(0)
 
@@ -1276,7 +1300,7 @@ class MainDashboard(QWidget):
         report.setObjectName("dbPrimary")
         report.setFixedHeight(36)
         report.setCursor(Qt.CursorShape.PointingHandCursor)
-        report.setIcon(make_icon_pixmap("file-text", 14, COLORS["surface"]))
+        report.setIcon(make_icon_pixmap("file-text", 14, "#FFFFFF"))
         report.setIconSize(QSize(14, 14))
         report.clicked.connect(self._open_ai_report)
         row.addWidget(report, 0, Qt.AlignmentFlag.AlignVCenter)
@@ -1346,6 +1370,7 @@ class MainDashboard(QWidget):
             self.nav.set_active(name)
             self.topbar.set_compact(False)
             self.topbar.set_data(self.data)
+            self._active_page = "工作台"
             self._replace_content(self._dashboard_content())
             return
         if name == "样本分析":
@@ -1357,9 +1382,16 @@ class MainDashboard(QWidget):
         if name == "特征洞察":
             self._show_feature_insight()
             return
+        if name == "三维心脏":
+            self._show_heart_view()
+            return
         if name == "数据导入":
             self.nav.set_active("工作台")
+            self._active_page = "工作台"
             self.import_requested.emit()
+            return
+        if name == "系统设置":
+            self._show_settings()
             return
         if name in {"分析报告", "报告中心"}:
             self.nav.set_active(name if name in self.nav.buttons else "分析报告")
@@ -1369,6 +1401,7 @@ class MainDashboard(QWidget):
         self.topbar.set_compact(False)
         self.topbar.set_data(self.data)
         self.nav.set_active("工作台")
+        self._active_page = "工作台"
 
     def _show_sample_analysis(self, *, cached: bool = False) -> None:
         """Render the Pixso sample-analysis shell without changing the workbench data."""
@@ -1409,6 +1442,7 @@ class MainDashboard(QWidget):
         classification_result=None,
     ) -> None:
         self.nav.set_active("样本分析")
+        self._active_page = "样本分析"
         self.topbar.set_compact(True)
         self.topbar.title_label.setText("回归分析")
         self.topbar.subtitle_label.setText("")
@@ -1547,6 +1581,7 @@ class MainDashboard(QWidget):
         page.report_requested.connect(self._open_ai_report)
         page.setStyleSheet(risk_stylesheet())
         self._risk_page = page
+        self._active_page = "风险分层"
         self._replace_content(page)
 
     def _set_risk_result(self, generation: int, payload) -> None:
@@ -1627,7 +1662,40 @@ class MainDashboard(QWidget):
         page = FeatureInsightPage(result)
         page.setStyleSheet(feature_stylesheet())
         self._feature_page = page
+        self._active_page = "特征洞察"
         self._replace_content(page)
+
+    def _show_heart_view(self) -> None:
+        """3D heart page: PyVista embedded, kept alive between visits.
+
+        The page owns an OpenGL context, so it is cached and never deleted on
+        navigation; only the dependency import is guarded, which keeps the rest
+        of the workbench usable on machines without VTK.
+        """
+
+        self.nav.set_active("三维心脏")
+        self.topbar.set_compact(True)
+        self.topbar.title_label.setText("三维心脏")
+        self.topbar.subtitle_label.setText("DICOM 序列 · 体渲染 / 表面重建")
+        self._active_page = "三维心脏"
+
+        if self._heart_page is None:
+            try:
+                from visualization.heart_view import HeartViewPage
+
+                self._heart_page = HeartViewPage()
+                self._heart_page.setProperty("dbCached", True)
+            except Exception as exc:  # noqa: BLE001 - missing VTK/OpenGL
+                self._replace_content(
+                    self._placeholder_content(
+                        icon="heart",
+                        title="三维视图不可用",
+                        detail=f"{exc}\n\n安装依赖：pip install vtk pyvista pyvistaqt",
+                        accent=COLORS["danger"],
+                    )
+                )
+                return
+        self._replace_content(self._heart_page, scroll=False)
 
     def _set_feature_result(self, generation: int, result) -> None:
         if generation != self._feature_generation:
@@ -1655,6 +1723,22 @@ class MainDashboard(QWidget):
             )
         )
 
+    def _show_settings(self) -> None:
+        """Render the 系统设置 page and wire it to the AI report workflow."""
+
+        self.nav.set_active("系统设置")
+        self.topbar.set_compact(True)
+        self.topbar.title_label.setText("系统设置")
+        self.topbar.subtitle_label.setText("")
+        page = SystemSettingsPage()
+        page.settings_saved.connect(
+            lambda _settings: self.show_toast("AI 报告供应商设置已保存")
+        )
+        page.setStyleSheet(settings_stylesheet())
+        self._settings_page = page
+        self._active_page = "系统设置"
+        self._replace_content(page)
+
     def _open_ai_report(self) -> None:
         """Open the provider dialog once every report section is available."""
 
@@ -1672,6 +1756,8 @@ class MainDashboard(QWidget):
         missing = []
         if self._sample_regression_result is None or self._sample_forest_result is None:
             missing.append("sample")
+        if self._sample_neural_result is None:
+            missing.append("neural")
         if self._sample_classification_result is None:
             missing.append("evaluation")
         if self._risk_result is None or not self._cluster_result:
@@ -1748,6 +1834,8 @@ class MainDashboard(QWidget):
             self._sample_regression_result = payload["regression"]
         if "forest" in payload:
             self._sample_forest_result = payload["forest"]
+        if "neural" in payload:
+            self._sample_neural_result = payload["neural"]
         if "evaluation" in payload:
             self._sample_classification_result = payload["evaluation"]
         if "risk" in payload:
@@ -1760,12 +1848,13 @@ class MainDashboard(QWidget):
     def _show_report_dialog(self) -> None:
         record = build_cardio_report_record(
             self.data,
-            self._sample_regression_result,
-            self._sample_forest_result,
-            self._risk_result,
-            self._cluster_result,
-            self._sample_classification_result,
-            self._feature_result,
+            regression=self._sample_regression_result,
+            random_forest=self._sample_forest_result,
+            neural=self._sample_neural_result,
+            risk=self._risk_result,
+            clusters=self._cluster_result,
+            evaluation=self._sample_classification_result,
+            features=self._feature_result,
         )
         AIReportDialog(record, self).exec()
 

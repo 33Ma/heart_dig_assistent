@@ -73,6 +73,42 @@ class ReportStreamingTest(unittest.TestCase):
 
         self.assertEqual(result, "## 结果")
 
+    def test_sse_error_is_exposed_instead_of_report_text_missing(self) -> None:
+        stream = 'data: {"error":{"message":"余额不足"}}\n\ndata: [DONE]\n\n'.encode("utf-8")
+        state = ReportState(record=SimpleNamespace())
+        service = AIReportService(timeout=10)
+
+        with patch(
+            "ai.report_generator.urllib.request.urlopen",
+            return_value=StreamingResponse(stream),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "余额不足"):
+                service._request_report(
+                    self.provider,
+                    "test-key",
+                    "base",
+                    "生成报告",
+                    state,
+                )
+
+    def test_reasoning_only_sse_has_actionable_error(self) -> None:
+        stream = 'data: {"choices":[{"delta":{"reasoning_content":"正在分析"}}]}\n\ndata: [DONE]\n\n'.encode("utf-8")
+        state = ReportState(record=SimpleNamespace())
+        service = AIReportService(timeout=10)
+
+        with patch(
+            "ai.report_generator.urllib.request.urlopen",
+            return_value=StreamingResponse(stream),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "推理过程"):
+                service._request_report(
+                    self.provider,
+                    "test-key",
+                    "base",
+                    "生成报告",
+                    state,
+                )
+
     def test_connect_timeout_is_separate_from_read_timeout(self) -> None:
         body = {"choices": [{"message": {"content": "## 结果"}}]}
         response = BytesIO(json.dumps(body).encode())

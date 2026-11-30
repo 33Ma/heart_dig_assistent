@@ -1,8 +1,8 @@
-"""Qt interface for selecting an AI provider and generating a report."""
+"""Qt interface for generating a report with the saved AI settings."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import inspect
 import math
@@ -13,28 +13,30 @@ from threading import Event
 from PySide6.QtCore import QObject, QThread, Qt, Signal, Slot
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
-    QComboBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
-    QFormLayout,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QInputDialog,
     QProgressBar,
     QPushButton,
-    QSlider,
     QTextEdit,
     QVBoxLayout,
 )
 
-from ai.providers import PROVIDER_PRESETS
 from ai.report_generator import AIReportCancelled, AIReportError, AIReportService
-from ai.security_settings import load_security_settings, save_security_settings
+from ai.report_settings import (
+    ReportProviderSettings,
+    load_report_settings,
+    provider_config,
+    resolve_api_key,
+)
+from ai.security_settings import load_security_settings
 from ui.dashboard_data import DashboardData
 from ui.markdown_viewer import MarkdownViewer
 from ui.theme import COLORS, DEFAULT_FONT
+from algorithm.neural_network import NeuralNetworkResult
 from algorithm.regression import RegressionResult
 from algorithm.random_forest import RandomForestResult
 
@@ -96,6 +98,7 @@ def build_cardio_report_record(
     data: DashboardData,
     regression: RegressionResult | None = None,
     random_forest: RandomForestResult | None = None,
+    neural: NeuralNetworkResult | None = None,
     risk: object | None = None,
     clusters: object | None = None,
     evaluation: object | None = None,
@@ -247,6 +250,87 @@ def build_cardio_report_record(
                 "随机森林",
                 f"ROC-AUC {validation.roc_auc:.3f}，PR-AUC {validation.pr_auc:.3f}，"
                 f"校准后 Brier {validation.calibrated_brier_score:.3f}",
+            )
+        )
+    if neural is not None:
+        validation = neural.validation
+        platt = validation.platt_calibration
+        structure = " × ".join(str(size) for size in neural.hidden_layer_sizes)
+        section = {
+            "模型": f"多层感知机（BP 反向传播，隐藏层 {structure}）",
+            "网络结构": {
+                "隐藏层": list(neural.hidden_layer_sizes),
+                "激活函数": "ReLU",
+                "优化器": "Adam",
+                "最大迭代": neural.max_iter,
+                "实际迭代": neural.n_iter,
+                "验证方式": (
+                    f"{neural.repeats} 次重复 × {neural.folds} 折分层交叉验证，"
+                    "重复折外概率取均值"
+                ),
+                "随机种子": neural.seed,
+                "数据指纹": neural.dataset_fingerprint,
+                "算法版本": neural.algorithm_version,
+            },
+            "自变量": list(neural.predictors),
+            "样本数": neural.n,
+            "阳性数": neural.positive,
+            "阴性数": neural.negative,
+            "验证指标": {
+                "ROC-AUC": round(validation.roc_auc, 6),
+                "PR-AUC": round(validation.pr_auc, 6),
+                "Brier score": round(validation.brier_score, 6),
+                "ROC-AUC 95% CI": [round(value, 6) for value in validation.roc_auc_ci],
+                "PR-AUC 95% CI": [round(value, 6) for value in validation.pr_auc_ci],
+                "Brier 95% CI": [round(value, 6) for value in validation.brier_score_ci],
+                "校准截距": round(validation.calibration_intercept, 6),
+                "校准斜率": round(validation.calibration_slope, 6),
+                "各折 ROC-AUC": [round(value, 6) for value in validation.cv_roc_auc],
+                "各折 PR-AUC": [round(value, 6) for value in validation.cv_pr_auc],
+                "各折 Brier score": [
+                    round(value, 6) for value in validation.cv_brier_score
+                ],
+            },
+            "置换重要性": [
+                {"特征": name, "重要性": round(value, 6)}
+                for name, value in neural.feature_importance
+            ],
+        }
+        if platt is not None:
+            section["Platt校准"] = {
+                "方法": platt.method,
+                "校准折比例": platt.calibration_split_fraction,
+                "Brier score": round(platt.brier_score, 6),
+                "Brier 95% CI": [round(value, 6) for value in platt.brier_score_ci],
+                "校准截距": round(platt.calibration_intercept, 6),
+                "校准斜率": round(platt.calibration_slope, 6),
+            }
+        classification = validation.classification
+        if classification is not None:
+            section["阈值0.5分类指标"] = {
+                "阈值": classification.threshold,
+                "准确率": round(classification.accuracy, 6),
+                "敏感度": round(classification.sensitivity, 6),
+                "特异度": round(classification.specificity, 6),
+                "PPV": round(classification.ppv, 6),
+                "NPV": round(classification.npv, 6),
+                "F1": round(classification.f1, 6),
+                "混淆矩阵": {
+                    "真阴性": classification.true_negative,
+                    "假阳性": classification.false_positive,
+                    "假阴性": classification.false_negative,
+                    "真阳性": classification.true_positive,
+                },
+            }
+        parameters["神经网络分析"] = section
+        platt_text = (
+            f"，Platt 校准后 Brier {platt.brier_score:.3f}" if platt is not None else ""
+        )
+        highlights.append(
+            ReportHighlight(
+                "神经网络",
+                f"BP 网络（{structure}）ROC-AUC {validation.roc_auc:.3f}，"
+                f"Brier {validation.brier_score:.3f}{platt_text}",
             )
         )
     if risk is not None:
@@ -472,9 +556,17 @@ class AIReportWorker(QObject):
 
 
 class AIReportDialog(QDialog):
-    def __init__(self, record, parent=None, *, service: AIReportService | None = None):
+    def __init__(
+        self,
+        record,
+        parent=None,
+        *,
+        service: AIReportService | None = None,
+        settings: ReportProviderSettings | None = None,
+    ):
         super().__init__(parent)
         self.record = record
+        self.settings = settings or load_report_settings()
         # 本地心脏风险知识库在后台线程懒加载，向量模型不可用时自动回退到哈希检索。
         self.service = service or AIReportService(retrieval_enabled=True)
         self.result_text: str | None = None
@@ -500,43 +592,7 @@ class AIReportDialog(QDialog):
         title.addStretch(1)
         title.addWidget(self._label(f"当前报告：{record.title}", 10, "#7C8B9D"))
         root.addLayout(title)
-        root.addWidget(self._label("选择供应商和 API 协议，基于当前心脏风险分析结果生成可审阅的中文报告。", 10, "#7C8B9D"))
-
-        form = QFormLayout()
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(9)
-        self.provider_combo = QComboBox()
-        self.provider_combo.addItems(list(PROVIDER_PRESETS))
-        self.provider_combo.currentTextChanged.connect(self._provider_changed)
-        form.addRow(self._label("供应商", 10, "#53677B", 700), self.provider_combo)
-        self.protocol_label = self._label("OpenAI 最新兼容格式", 10, "#0D9B92", 700)
-        form.addRow(self._label("API 协议", 10, "#53677B", 700), self.protocol_label)
-        self.endpoint_edit = QLineEdit()
-        self.endpoint_edit.setPlaceholderText("供应商 API 地址，可替换为企业代理或兼容网关")
-        form.addRow(self._label("API 地址", 10, "#53677B", 700), self.endpoint_edit)
-        self.model_combo = QComboBox()
-        form.addRow(self._label("模型", 10, "#53677B", 700), self.model_combo)
-        self.key_edit = QLineEdit()
-        self.key_edit.setEchoMode(QLineEdit.Password)
-        self.key_edit.setPlaceholderText("输入 API Key；也支持读取供应商对应环境变量")
-        form.addRow(self._label("API Key", 10, "#53677B", 700), self.key_edit)
-        security = load_security_settings()
-        self.security_mode_combo = QComboBox()
-        self.security_mode_combo.addItem("硬阻断高风险报告", "hard_block")
-        self.security_mode_combo.addItem("仅标记，转人工复核", "human_review")
-        self.security_mode_combo.setCurrentIndex(0 if security["mode"] == "hard_block" else 1)
-        self.security_mode_combo.currentIndexChanged.connect(self._save_security_settings)
-        form.addRow(self._label("高风险处理", 10, "#53677B", 700), self.security_mode_combo)
-        security_row = QHBoxLayout()
-        self.security_strength_slider = QSlider(Qt.Horizontal)
-        self.security_strength_slider.setRange(0, 100)
-        self.security_strength_slider.setValue(int(security["strength"]))
-        self.security_strength_slider.valueChanged.connect(self._save_security_settings)
-        self.security_strength_label = self._label("", 9, "#7C8B9D")
-        security_row.addWidget(self.security_strength_slider, 1)
-        security_row.addWidget(self.security_strength_label)
-        form.addRow(self._label("安全对齐强度", 10, "#53677B", 700), security_row)
-        root.addLayout(form)
+        root.addWidget(self._label("使用系统设置中的 AI 配置，基于当前心脏风险分析结果生成可审阅的中文报告。", 10, "#7C8B9D"))
 
         root.addWidget(self._label("报告要求（可选）", 10, "#53677B", 700))
         self.instruction_edit = QTextEdit()
@@ -624,14 +680,12 @@ class AIReportDialog(QDialog):
         self.generate_button.clicked.connect(self.generate_report)
         actions.addWidget(self.generate_button)
         root.addLayout(actions)
-        self._provider_changed(self.provider_combo.currentText())
-        self._save_security_settings()
 
     @staticmethod
     def _dialog_stylesheet() -> str:
         return f"""
         QDialog {{ background: {COLORS["page"]}; color: {COLORS["text"]}; }}
-        QLineEdit, QComboBox, QTextEdit {{
+        QTextEdit {{
             background: {COLORS["surface"]};
             color: {COLORS["text"]};
             border: 1px solid {COLORS["border"]};
@@ -640,27 +694,10 @@ class AIReportDialog(QDialog):
             font-family: "{DEFAULT_FONT}";
             font-size: 10px;
         }}
-        QLineEdit:focus, QComboBox:focus, QTextEdit:focus {{
+        QTextEdit:focus {{
             border-color: {COLORS["primary"]};
         }}
         QTextEdit {{ padding: 9px; }}
-        QComboBox QAbstractItemView {{
-            background: {COLORS["surface"]};
-            color: {COLORS["text"]};
-            selection-background-color: {COLORS["primary_light"]};
-            selection-color: {COLORS["primary"]};
-        }}
-        QSlider::groove:horizontal {{
-            background: {COLORS["grid"]};
-            height: 6px;
-            border-radius: 3px;
-        }}
-        QSlider::handle:horizontal {{
-            background: {COLORS["primary"]};
-            width: 14px;
-            margin: -4px 0;
-            border-radius: 7px;
-        }}
         QProgressBar {{
             background: {COLORS["grid"]};
             border: none;
@@ -678,26 +715,6 @@ class AIReportDialog(QDialog):
             f"font-family: '{DEFAULT_FONT}'; font-size: {size}px; font-weight: {weight};"
         )
         return label
-
-    def _provider_changed(self, name):
-        config = PROVIDER_PRESETS[name]
-        self.protocol_label.setText("Anthropic 最新格式" if config.protocol == "anthropic" else "OpenAI 最新兼容格式")
-        self.endpoint_edit.setText(config.base_url)
-        self.model_combo.clear()
-        self.model_combo.addItem("自动选择")
-        for model in config.models:
-            self.model_combo.addItem(model, model)
-        self.key_edit.setText(self.service.api_key_from_env(name))
-
-    def _save_security_settings(self):
-        strength = self.security_strength_slider.value()
-        save_security_settings(
-            mode=str(self.security_mode_combo.currentData()),
-            strength=strength,
-        )
-        self.security_strength_label.setText(
-            f"{strength}（≥50 时硬阻断生效）"
-        )
 
     # ------------------------------------------------------------ generation
     def clear_result(self):
@@ -719,12 +736,17 @@ class AIReportDialog(QDialog):
     def generate_report(self):
         if self.is_running():
             return
-        provider_name = self.provider_combo.currentText()
-        config = PROVIDER_PRESETS[provider_name]
-        config = replace(config, base_url=self.endpoint_edit.text().strip() or config.base_url)
-        api_key = self.key_edit.text().strip() or self.service.api_key_from_env(provider_name)
-        if not api_key:
-            self._set_status("请先填写 API Key，或在环境变量中配置对应密钥。", "#C24545")
+        config = provider_config(self.settings)
+        model = self.settings.model.strip() or None
+        if not config.base_url:
+            self._set_status("请先在系统设置中填写 API 地址。", "#C24545")
+            return
+        if not (model or config.default_model):
+            self._set_status("请先在系统设置中选择或填写模型名称。", "#C24545")
+            return
+        api_key = resolve_api_key(self.settings.provider, self.settings.api_key)
+        if config.requires_api_key and not api_key:
+            self._set_status("请先在系统设置中填写 API Key，或在环境变量中配置对应密钥。", "#C24545")
             return
         self.result_text = None
         self.approval_status = "pending_review"
@@ -745,7 +767,7 @@ class AIReportDialog(QDialog):
             self.record,
             config,
             api_key,
-            self.model_combo.currentData(),
+            model,
             self.instruction_edit.toPlainText(),
         )
         worker.moveToThread(thread)
@@ -938,16 +960,7 @@ class AIReportDialog(QDialog):
 
     # --------------------------------------------------------------- helpers
     def _set_running(self, running: bool):
-        for widget in (
-            self.provider_combo,
-            self.endpoint_edit,
-            self.model_combo,
-            self.key_edit,
-            self.instruction_edit,
-            self.security_mode_combo,
-            self.security_strength_slider,
-        ):
-            widget.setEnabled(not running)
+        self.instruction_edit.setEnabled(not running)
         self.generate_button.setEnabled(not running)
         self.clear_button.setEnabled(not running)
         if running:
