@@ -111,6 +111,15 @@ class ReportWorkflowTest(unittest.TestCase):
         self.assertIn("## 安全硬阻断", report)
         self.assertIn("需要人工复核", report)
 
+    def test_descriptive_medical_report_does_not_request_rewrite_or_block(self):
+        report = self.generate(
+            "## 结果\n共有 10 例患者，诊断结果仅用于模型评估。\n"
+            "本报告不构成治疗或用药建议，数据不包含姓名和手机号。"
+        )
+        self.assertEqual(len(self.requests), 1)
+        self.assertNotIn("## 安全硬阻断", report)
+        self.assertEqual(self.statuses()["报告修订 Agent"], "skipped")
+
     def test_revision_failure_preserves_first_draft_with_citation_warning(self):
         report = self.generate("患者应该用药。", URLError("offline"))
 

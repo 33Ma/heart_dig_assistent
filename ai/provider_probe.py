@@ -46,13 +46,15 @@ def _headers(provider: ProviderConfig, api_key: str, *, stream: bool = False) ->
     return headers
 
 
-def _open_json(
+def _open_response(
     request: urllib.request.Request,
     timeout: float,
-) -> dict:
+) -> tuple[bytes, str]:
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = response.read(_MAX_RESPONSE_BYTES)
+            headers = getattr(response, "headers", None)
+            content_type = str(headers.get("Content-Type", "")) if headers else ""
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:300]
         raise ProviderProbeError(
@@ -62,6 +64,15 @@ def _open_json(
         raise ProviderProbeError(f"请求超时（{timeout:.0f} 秒）") from exc
     except (urllib.error.URLError, OSError, HTTPException) as exc:
         raise ProviderProbeError(f"无法连接服务：{exc}") from exc
+
+    return body, content_type
+
+
+def _open_json(
+    request: urllib.request.Request,
+    timeout: float,
+) -> dict:
+    body, _content_type = _open_response(request, timeout)
 
     try:
         data = json.loads(body.decode("utf-8"))
@@ -140,7 +151,7 @@ def _extract_reply(data: dict, protocol: str) -> str:
         text = message.get("content") if isinstance(message, dict) else ""
         if isinstance(text, list):
             text = "".join(
-                str(item.get("text") or "")
+                str(item.get("text") or item.get("content") or "")
                 for item in text
                 if isinstance(item, dict)
             )
@@ -149,12 +160,73 @@ def _extract_reply(data: dict, protocol: str) -> str:
     return str(text or "").strip()[:160]
 
 
+def _stream_fragment(data: dict, protocol: str) -> str:
+    if protocol == "anthropic":
+        if data.get("type") != "content_block_delta":
+            return ""
+        delta = data.get("delta") or {}
+        return str(delta.get("text") or "")
+    choices = data.get("choices") or []
+    if not choices or not isinstance(choices[0], dict):
+        return ""
+    choice = choices[0]
+    delta = choice.get("delta") or {}
+    content = delta.get("content", choice.get("text", ""))
+    if content is None:
+        message = choice.get("message") or {}
+        content = message.get("content", "") if isinstance(message, dict) else ""
+    if isinstance(content, list):
+        return "".join(
+            str(item.get("text") or item.get("content") or "")
+            for item in content
+            if isinstance(item, dict)
+        )
+    return str(content or "")
+
+
+def _extract_stream_reply(body: bytes, protocol: str) -> str:
+    parts: list[str] = []
+    errors: list[str] = []
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].strip()
+        if not payload:
+            continue
+        if payload == b"[DONE]":
+            break
+        try:
+            event = json.loads(payload.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ProviderProbeError("流式响应包含无效 JSON。") from exc
+        if not isinstance(event, dict):
+            continue
+        error = event.get("error")
+        if isinstance(error, dict):
+            errors.append(str(error.get("message") or error.get("detail") or error))
+            continue
+        if event.get("type") == "error":
+            errors.append(str(event.get("message") or event.get("detail") or event))
+            continue
+        fragment = _stream_fragment(event, protocol)
+        if fragment:
+            parts.append(fragment)
+    if errors:
+        detail = "；".join(dict.fromkeys(errors))[:300]
+        raise ProviderProbeError(f"服务返回流式错误：{detail}")
+    reply = "".join(parts).strip()
+    if not reply:
+        raise ProviderProbeError("服务返回成功，但没有可读取的模型回复。")
+    return reply[:160]
+
+
 def test_connection(
     provider: ProviderConfig,
     api_key: str = "",
     model: str = "",
     *,
-    timeout: float = 30,
+    timeout: float = 60,
 ) -> ProbeResult:
     """Send one short message and report the selected model and latency."""
 
@@ -171,6 +243,7 @@ def test_connection(
 
     payload = _short_message(provider)
     payload["model"] = selected
+    payload["stream"] = True
     if provider.protocol == "anthropic":
         payload["max_tokens"] = 16
         payload.pop("temperature", None)
@@ -178,16 +251,28 @@ def test_connection(
     request = urllib.request.Request(
         url,
         data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers=_headers(provider, api_key),
+        headers=_headers(provider, api_key, stream=True),
         method="POST",
     )
     started = time.perf_counter()
-    data = _open_json(request, timeout)
+    body, content_type = _open_response(request, timeout)
+    if "text/event-stream" in content_type.lower() or body.lstrip().startswith(b"data:"):
+        reply = _extract_stream_reply(body, provider.protocol)
+    else:
+        try:
+            data = json.loads(body.decode("utf-8"))
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+            raise ProviderProbeError("服务返回的内容不是有效 JSON。") from exc
+        if not isinstance(data, dict):
+            raise ProviderProbeError("服务返回的 JSON 结构不受支持。")
+        reply = _extract_reply(data, provider.protocol)
+        if not reply:
+            raise ProviderProbeError("服务返回成功，但没有可读取的模型回复。")
     elapsed = int((time.perf_counter() - started) * 1000)
     return ProbeResult(
         model=selected,
         latency_ms=max(0, elapsed),
-        reply=_extract_reply(data, provider.protocol),
+        reply=reply,
     )
 
 

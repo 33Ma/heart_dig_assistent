@@ -108,6 +108,11 @@ def _validate(spec: ColumnSpec, values: pd.Series) -> None:
             return
         raise DatasetError(f"列 {spec.name} 没有有效数值")
 
+    if spec.kind == "int" and (present % 1 != 0).any():
+        invalid = present.index[present % 1 != 0][:5]
+        rows = ", ".join(str(index + 2) for index in invalid)
+        raise DatasetError(f"列 {spec.name} 必须为整数（CSV 行号: {rows}）")
+
     if spec.minimum is not None and (present < spec.minimum).any():
         raise DatasetError(f"列 {spec.name} 存在小于 {spec.minimum} 的值")
     if spec.maximum is not None and (present > spec.maximum).any():

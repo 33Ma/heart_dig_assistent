@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Browser control",
+    "description": "Let the assistant drive a real Chrome or Edge browser: open pages, read them, click, type, scroll, run JavaScript, screenshot, and manage tabs."
+  }
+}

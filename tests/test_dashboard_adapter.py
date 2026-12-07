@@ -21,12 +21,12 @@ class DashboardAdapterTest(unittest.TestCase):
     def test_headline_copy(self) -> None:
         self.assertEqual(self.data.total_count, 303)
         self.assertEqual(self.data.positive_count, 139)
-        self.assertEqual(self.data.status, "数据集已载入  303 例")
+        self.assertEqual(self.data.status, "已读取数据集  303 例")
         self.assertEqual(self.data.overview_title, "数据集风险总览")
         self.assertEqual(self.data.overview_subtitle, (
             "303 例样本中 139 例阳性，51-70 岁人群阳性率升至 50.8%-58.9%"
         ))
-        self.assertEqual(self.data.subtitle, "303 例临床样本 · 14 项心脏风险特征")
+        self.assertEqual(self.data.subtitle, "303 例临床样本 · 13 项心脏风险特征")
 
     def test_insight_and_note(self) -> None:
         self.assertEqual(

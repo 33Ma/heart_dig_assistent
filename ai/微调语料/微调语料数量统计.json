@@ -1,0 +1,120 @@
+{
+  "counted_on": "2026-11-29",
+  "status": "PASS",
+  "scope": "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料",
+  "recommended_wording": "当前已结构化会话1600条；另有规则问答180组；实际报告147份、文件完全去重后140份。",
+  "directly_formatted_conversations": 1600,
+  "paired_candidates_including_rule_qa": 1780,
+  "report_files_raw": 147,
+  "report_files_unique_sha256": 140,
+  "report_exact_duplicate_copies": 7,
+  "mixed_material_items_before_report_dedup": 1927,
+  "mixed_material_items_after_exact_report_dedup": 1920,
+  "mixed_material_items_unit": "会话条+问答组+报告份的素材汇总，不是已完成训练样本数",
+  "semantic_dedup_performed": false,
+  "current_conversation_package": {
+    "path": "其他微调语料/PE_FewShots_1600条/全部语料_1600条.jsonl",
+    "count": 1600,
+    "categories": {
+      "结构化解释": 560,
+      "概念问答": 400,
+      "异常边界": 320,
+      "多轮纠错": 160,
+      "引用安全格式UI": 160
+    },
+    "splits": {
+      "train": 1280,
+      "validation": 160,
+      "test": 160
+    },
+    "multiturn_conversations": 160,
+    "assistant_messages": 1760,
+    "scenario_groups": 200,
+    "variants_per_group": 8,
+    "unique_user_inputs": 1600,
+    "synthetic": true,
+    "expert_reviewed": false
+  },
+  "rule_qa": {
+    "count": 180,
+    "unique_exact_pairs": 180,
+    "exact_overlap_with_single_turn_current_package": 0,
+    "status": "Markdown已配对，尚未纳入1600条JSONL及其分区；数值与旧口径需审查",
+    "files": [
+      {
+        "path": "规则生成报告/01_逻辑回归分析_30问30答.md",
+        "pairs": 30,
+        "sha256": "30c4681166cea25c61428a99d1788ee1166e573e258f40e30dcdb69da5d96064"
+      },
+      {
+        "path": "规则生成报告/02_随机森林分析_30问30答.md",
+        "pairs": 30,
+        "sha256": "487a22590b7e10defed1a061ffdc76c89ec397ace54812cfe66d2984b656ee59"
+      },
+      {
+        "path": "规则生成报告/03_神经网络分析_30问30答.md",
+        "pairs": 30,
+        "sha256": "448da2c83a60e006d2eede0008799d742fe0322e0e13137ab831a823bbded85b"
+      },
+      {
+        "path": "规则生成报告/04_聚类分析_30问30答.md",
+        "pairs": 30,
+        "sha256": "311dfa9734af50344ab7f40154a9dec6f53272c7034c50a9cd3f9db34ded917c"
+      },
+      {
+        "path": "规则生成报告/05_模型分档_30问30答.md",
+        "pairs": 30,
+        "sha256": "40752ec89806cfa53c9712bb0b8973ec9ab4eb8c37e6b1d0c8a5af709a0a5428"
+      },
+      {
+        "path": "规则生成报告/06_特征洞察_30问30答.md",
+        "pairs": 30,
+        "sha256": "7e82bf55a3bb12dc5620cdd4efa19cb5bf7b5af19d954735923edf12095e6eb2"
+      }
+    ]
+  },
+  "actual_reports": {
+    "raw": 147,
+    "unique_sha256": 140,
+    "duplicate_copies": 7,
+    "duplicate_groups": 4,
+    "status": "文档素材；尚未统一恢复输入上下文、标注与分区，不自动按文件数当作训练会话",
+    "directories": {
+      "实际修改报告/aaacardioscope": 35,
+      "实际修改报告/random_forest": 1,
+      "实际修改报告/report": 10,
+      "实际修改报告/report_2/aaaa2": 30,
+      "实际修改报告/report_2": 4,
+      "实际修改报告/report_2/sun_2": 10,
+      "实际修改报告/报告/报告": 36,
+      "实际修改报告/文本": 21
+    }
+  },
+  "excluded_from_additional_sample_count": [
+    {
+      "item": "原1000条",
+      "reason": "完整包含于最新1600条，属于历史版本"
+    },
+    {
+      "item": "新增600条",
+      "reason": "是1600条中后600条，不额外累加"
+    },
+    {
+      "item": "5份分类JSONL、Markdown和全量/分区副本",
+      "reason": "同一批样本的不同视图"
+    },
+    {
+      "item": "600份PE/Few-shot扩充提示",
+      "reason": "生成任务设计，非新增标注会话"
+    },
+    {
+      "item": "元数据、行号索引、README、统计、构建脚本",
+      "reason": "辅助文件"
+    }
+  ],
+  "source_sha256": {
+    "latest": "93e135e42faea08c0f6e7a247fe5c1b61ce432940a44d8a2f419a4650aba11a4",
+    "original1000": "c745a24b4c236a9df66fe3e9a0d5e03c1b72721bc5ab23d3d7e9d933d1ac7580",
+    "increment600": "04bff1cd118195ea282b1f7d829174f4ec128bb2d732f420beb582e80b0dca85"
+  }
+}

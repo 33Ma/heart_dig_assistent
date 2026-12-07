@@ -1,12 +1,13 @@
-"""Head-to-head evaluation of the three binary classifiers.
+"""Head-to-head evaluation of the four binary classifiers.
 
 The sample-analysis pages each answer "how does *this* model look".  This module
-answers a different question: *with the same folds, the same pre-processing and
+answers a different question: *with the same data and folds, leakage-safe pre-processing and
 the same threshold grid, which model should be used?*
 
 Each model keeps the configuration used by its own page (logistic regression
-with one-hot encoding, a 400-tree balanced random forest, and the 32/16 MLP),
-and all three are scored on out-of-fold probabilities from one stratified
+with one-hot encoding, a 400-tree balanced random forest, the 32/16 MLP,
+and a distance-weighted KNN with standardized numeric features; K defaults to 5),
+and all four are scored on out-of-fold probabilities from one stratified
 5-fold split.  Threshold-dependent metrics are pre-computed for 0.20-0.80 so the
 page can switch the decision threshold without re-fitting anything.
 """
@@ -14,6 +15,7 @@ page can switch the decision threshold without re-fitting anything.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from numbers import Integral
 from typing import Sequence
 
 import numpy as np
@@ -31,6 +33,7 @@ from sklearn.metrics import (
     roc_curve,
 )
 from sklearn.model_selection import StratifiedKFold, cross_val_predict
+from sklearn.neighbors import KNeighborsClassifier
 from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -43,7 +46,8 @@ class ClassificationEvaluationError(ValueError):
     """Raised when the comparison cannot be configured or fitted."""
 
 
-ALGORITHM_VERSION = "1.0.0-classification-evaluation"
+ALGORITHM_VERSION = "1.2.0-classification-evaluation-adjustable-knn"
+KNN_NEIGHBORS = 5
 
 CATEGORICAL = ("sex", "cp", "fbs", "restecg", "exang", "slope", "ca", "thal")
 
@@ -69,6 +73,7 @@ MODELS = (
     ("logistic", "Logistic 回归"),
     ("forest", "随机森林"),
     ("neural", "神经网络（MLP）"),
+    ("knn", "KNN 分类"),
 )
 
 #: Threshold grid pre-computed for every model.
@@ -121,6 +126,7 @@ class ClassificationEvaluation:
     seed: int
     dataset_fingerprint: str
     algorithm_version: str
+    knn_neighbors: int = KNN_NEIGHBORS
 
     def model(self, key: str) -> ModelEvaluation:
         return next(model for model in self.models if model.key == key)
@@ -202,6 +208,20 @@ def _neural(names: Sequence[str], seed: int) -> Pipeline:
     )
 
 
+def _knn(names: Sequence[str], seed: int, *, n_neighbors: int = KNN_NEIGHBORS) -> Pipeline:
+    return Pipeline(
+        [
+            ("preprocess", _preprocessor(names, scale_numeric=True)),
+            ("model", KNeighborsClassifier(
+                n_neighbors=n_neighbors,
+                weights="distance",
+                metric="euclidean",
+                n_jobs=1,
+            )),
+        ]
+    )
+
+
 def _metrics_at(threshold: float, y: np.ndarray, probabilities: np.ndarray) -> ThresholdMetrics:
     predicted = probabilities >= threshold
     true_positive = int(np.sum(predicted & (y == 1)))
@@ -252,9 +272,14 @@ def run_classification_evaluation(
     predictors: Sequence[str] | None = None,
     folds: int = 5,
     seed: int = 42,
+    *,
+    knn_neighbors: int = KNN_NEIGHBORS,
 ) -> ClassificationEvaluation:
     """Fit every classifier on the same folds and return comparable metrics."""
 
+    if isinstance(knn_neighbors, bool) or not isinstance(knn_neighbors, Integral) or not 1 <= knn_neighbors <= 10:
+        raise ClassificationEvaluationError("KNN 的 K 值必须是 1–10 的整数")
+    knn_neighbors = int(knn_neighbors)
     if folds < 2:
         raise ClassificationEvaluationError("交叉验证折数至少为 2")
     frame = dataset.frame.copy()
@@ -275,14 +300,20 @@ def run_classification_evaluation(
     y = (frame[TARGET_COLUMN].to_numpy(dtype=float) > 0).astype(int)
     if np.unique(y).size != 2:
         raise ClassificationEvaluationError("因变量必须同时包含阳性和阴性样本")
+    if np.bincount(y).min() < folds:
+        raise ClassificationEvaluationError("每个类别的样本数不能少于交叉验证折数")
+    smallest_training_size = len(y) - (len(y) + folds - 1) // folds
+    if smallest_training_size < knn_neighbors:
+        raise ClassificationEvaluationError(f"每个训练折至少需要 {knn_neighbors} 个样本以运行 KNN")
 
     x = frame.loc[:, list(names)]
     splitter = StratifiedKFold(n_splits=folds, shuffle=True, random_state=seed)
-    builders = {"logistic": _logistic, "forest": _forest, "neural": _neural}
+    builders = {"logistic": _logistic, "forest": _forest, "neural": _neural, "knn": _knn}
     evaluated = []
     for key, label in MODELS:
+        pipe = _knn(names, seed, n_neighbors=knn_neighbors) if key == "knn" else builders[key](names, seed)
         probabilities = cross_val_predict(
-            builders[key](names, seed), x, y, cv=splitter, method="predict_proba"
+            pipe, x, y, cv=splitter, method="predict_proba"
         )[:, 1]
         evaluated.append(_evaluate(key, label, y, probabilities))
 
@@ -296,6 +327,7 @@ def run_classification_evaluation(
         seed=seed,
         dataset_fingerprint=dataset.fingerprint,
         algorithm_version=ALGORITHM_VERSION,
+        knn_neighbors=knn_neighbors,
     )
 
 
@@ -303,6 +335,7 @@ __all__ = [
     "ALGORITHM_VERSION",
     "ClassificationEvaluation",
     "ClassificationEvaluationError",
+    "KNN_NEIGHBORS",
     "MODELS",
     "ModelEvaluation",
     "THRESHOLDS",

@@ -7,7 +7,7 @@ import unittest
 import pandas as pd
 
 from algorithm.dataset import DEFAULT_DATA_PATH, DatasetError, coerce_frame, load_dataset
-from algorithm.schema import REQUIRED_COLUMNS
+from algorithm.schema import COLUMNS, REQUIRED_COLUMNS
 
 VALID_ROW = {
     "age": "54",
@@ -97,6 +97,26 @@ class CoercionTest(unittest.TestCase):
     def test_out_of_range_value_is_rejected(self) -> None:
         with self.assertRaises(DatasetError):
             coerce_frame(raw_frame(cp="9"))
+
+    def test_fractional_values_are_rejected_for_every_integer_column(self) -> None:
+        for spec in COLUMNS:
+            if spec.kind != "int":
+                continue
+            value = str(float(VALID_ROW[spec.name]) - 0.5 if VALID_ROW[spec.name] != "0" else 0.5)
+            with self.subTest(column=spec.name):
+                with self.assertRaisesRegex(DatasetError, f"列 {spec.name} 必须为整数.*2, 3"):
+                    coerce_frame(raw_frame(**{spec.name: value}))
+
+    def test_integral_decimal_notation_and_nullable_missing_values_are_kept(self) -> None:
+        raw = raw_frame(age="54.0", ca="1.0", target="2.0")
+        raw.loc[1, "ca"] = "?"
+        frame, missing = coerce_frame(raw)
+        self.assertEqual(frame["age"].tolist(), [54, 54])
+        self.assertEqual(frame["target"].tolist(), [2, 2])
+        self.assertEqual(frame.loc[0, "ca"], 1)
+        self.assertTrue(pd.isna(frame.loc[1, "ca"]))
+        self.assertEqual(missing["ca"], 1)
+        self.assertEqual(frame["oldpeak"].tolist(), [1.5, 1.5])
 
     def test_empty_frame_is_rejected(self) -> None:
         with self.assertRaises(DatasetError):

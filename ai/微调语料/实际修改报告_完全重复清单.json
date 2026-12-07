@@ -1,0 +1,42 @@
+{
+  "raw_files": 147,
+  "unique_files": 140,
+  "duplicate_groups": [
+    {
+      "sha256": "165750c34bc6787c2cab2075b54562c357f580482a0b3701d7b2ce2b6fa6bcc3",
+      "keep_candidate": "实际修改报告/文本/12.md",
+      "other_copies": [
+        "实际修改报告/文本/14.md",
+        "实际修改报告/文本/17.md",
+        "实际修改报告/文本/18.md"
+      ],
+      "file_count": 4
+    },
+    {
+      "sha256": "232a800b9fdc1ed35cd29b5592b4bca9f9b81213d96321896fcd6904f17b88da",
+      "keep_candidate": "实际修改报告/文本/13.md",
+      "other_copies": [
+        "实际修改报告/文本/16.md",
+        "实际修改报告/文本/21.md"
+      ],
+      "file_count": 3
+    },
+    {
+      "sha256": "85abe4d2ede83bd8c6491768ac744f3fa74426a63866eb6a98f91231bc2cd579",
+      "keep_candidate": "实际修改报告/文本/15.md",
+      "other_copies": [
+        "实际修改报告/文本/20.md"
+      ],
+      "file_count": 2
+    },
+    {
+      "sha256": "c477daed4efa3470286523f33e962a14af285be2eab764455c621b2a3827a997",
+      "keep_candidate": "实际修改报告/文本/10.md",
+      "other_copies": [
+        "实际修改报告/文本/11.md"
+      ],
+      "file_count": 2
+    }
+  ],
+  "method": "原始文件字节SHA256，未删除或移动，仅列出候选副本"
+}

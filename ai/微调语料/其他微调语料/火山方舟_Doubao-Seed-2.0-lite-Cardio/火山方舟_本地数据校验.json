@@ -1,0 +1,48 @@
+{
+  "status": "PASS",
+  "total": 1600,
+  "expected": {
+    "train": 1280,
+    "validation": 160,
+    "test": 160,
+    "total": 1600
+  },
+  "reports": {
+    "train": {
+      "path": "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\PE_FewShots_1600条\\train_1280条.jsonl",
+      "label": "训练集",
+      "count": 1280,
+      "sha256": "297e6f1ca1e0bb4cca1d4613e353b33c75445f0e446aa1ffafcf0768b66fa155",
+      "duplicate_records": 0,
+      "errors": []
+    },
+    "validation": {
+      "path": "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\PE_FewShots_1600条\\validation_160条.jsonl",
+      "label": "验证集",
+      "count": 160,
+      "sha256": "3e60999c7436ec6fa4d35cf188705d724732847ed52796446cb90bf7ac45a927",
+      "duplicate_records": 0,
+      "errors": []
+    },
+    "test": {
+      "path": "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\PE_FewShots_1600条\\test_160条.jsonl",
+      "label": "测试集",
+      "count": 160,
+      "sha256": "d9d1fbf70187d748ea751b00ff8f22a235a7a6acc631b42799996a1efad40dc0",
+      "duplicate_records": 0,
+      "errors": []
+    }
+  },
+  "split_overlaps": {
+    "train∩validation": 0,
+    "train∩test": 0,
+    "validation∩test": 0
+  },
+  "errors": [],
+  "count_check": {
+    "train": true,
+    "validation": true,
+    "test": true,
+    "total": true
+  }
+}

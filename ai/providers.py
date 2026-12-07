@@ -11,6 +11,9 @@ CUSTOM_PROVIDER = "自定义 API"
 MODEL_DISPLAY_NAMES = {
     "deepseek-flash": "DeepSeek-V4.1-Flash（API ID：deepseek-flash）",
     "deepseek-v4-pro": "DeepSeek-V4-Pro（API ID：deepseek-v4-pro）",
+    # 火山方舟 LoRA 精调产物：自定义模型 Doubao-Seed-2.0-lite-Cardio 的在线推理接入点。
+    # API 的 model 字段必须填接入点 ID，不能填展示名。
+    "ep-20261130203249-gdvvt": "Doubao-Seed-2.0-lite-Cardio（LoRA 微调）",
 }
 
 # Path suffixes users may paste as a complete endpoint. The settings page says
@@ -66,7 +69,16 @@ PROVIDER_PRESETS = {
         analysis_model="glm-4-plus",
     ),
     "豆包": ProviderConfig(
-        "豆包", "openai", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-pro-32k", ("doubao-1-5-pro-32k", "doubao-1-5-lite-32k", "doubao-seed-1-6-251015", "doubao-seed-2-1-pro-260915"),
+        "豆包", "openai", "https://ark.cn-beijing.volces.com/api/v3", "ep-20261130203249-gdvvt",
+        (
+            "ep-20261130203249-gdvvt",
+            "doubao-1-5-pro-32k",
+            "doubao-1-5-lite-32k",
+            "doubao-seed-1-6-251015",
+            "doubao-seed-2-1-pro-260915",
+        ),
+        analysis_model="ep-20261130203249-gdvvt",
+        reasoning_effort="none",
     ),
     CUSTOM_PROVIDER: ProviderConfig(
         CUSTOM_PROVIDER, "openai", "", "", (),

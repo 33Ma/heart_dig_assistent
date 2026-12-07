@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -11,6 +12,7 @@ from .artifacts import AgentArtifact
 from .report_guard import (
     citation_sources,
     has_risky_wording,
+    repetition_start,
     requires_hard_block,
     scan_risk,
     unknown_citations,
@@ -88,6 +90,7 @@ def statistical_review(record: Any) -> AgentArtifact:
         evidence_refs.append(f"parameters.{section}")
 
     clusters = parameters.get("无监督分群")
+    singleton_methods = []
     if clusters is not None:
         if not isinstance(clusters, list):
             warnings.append("无监督分群结果不是数组，无法检查每个聚类方法")
@@ -106,6 +109,11 @@ def statistical_review(record: Any) -> AgentArtifact:
                         f"无监督分群[{index}] 缺少字段：{'、'.join(missing)}"
                     )
                 evidence_refs.append(f"parameters.无监督分群[{index}]")
+                groups = item.get("各簇", [])
+                if item.get("存在单点簇") or any(
+                    isinstance(group, Mapping) and group.get("例数") == 1 for group in groups
+                ):
+                    singleton_methods.append(str(item.get("算法", f"方法 {index + 1}")))
 
     non_finite = _non_finite_paths(dict(parameters), "parameters")
     if non_finite:
@@ -115,7 +123,9 @@ def statistical_review(record: Any) -> AgentArtifact:
     singleton_warning = any(
         "单点簇" in str(getattr(item, "detail", "")) for item in highlights
     )
-    if singleton_warning:
+    if singleton_methods:
+        warnings.append("、".join(singleton_methods) + " 存在单点簇，其分群质量指标需结合簇规模解释；该警告不适用于其他方法。")
+    elif singleton_warning:
         warnings.append("无监督分群存在单点簇，不能直接据此解释分群质量")
 
     if not checked_sections and clusters is None:
@@ -199,19 +209,18 @@ class DraftReview:
     risk_categories: tuple[str, ...]
     risky_wording: bool
     hard_blocked: bool
+    quality_issues: tuple[str, ...] = ()
 
     @property
-    def severity(self) -> tuple[bool, bool, int]:
-        return self.hard_blocked, self.risky_wording, len(self.unknown_refs)
+    def severity(self) -> tuple[bool, bool, int, int]:
+        return self.hard_blocked, self.risky_wording, len(self.quality_issues), len(self.unknown_refs)
 
     @property
     def requires_revision(self) -> bool:
-        """Only high-risk wording warrants another model generation pass."""
-
-        return self.hard_blocked or self.risky_wording
+        return self.hard_blocked or self.risky_wording or bool(self.quality_issues)
 
     def revision_actions(self) -> tuple[str, ...]:
-        actions = []
+        actions = list(self.quality_issues)
         if self.unknown_refs:
             refs = "、".join(f"[KB-{number}]" for number in self.unknown_refs)
             actions.append(f"移除无来源引用 {refs}，仅在来源支持论断时使用知识库已有编号。")
@@ -225,14 +234,44 @@ class DraftReview:
 
 
 def review_draft(
-    text: str, knowledge_context: str, *, safety_mode: str, safety_strength: int
+    text: str, knowledge_context: str, *, safety_mode: str, safety_strength: int,
+    expected_topic: str = "", generation_issues: tuple[str, ...] = (),
+    clustering_results: list[dict] | None = None,
 ) -> DraftReview:
     risks = scan_risk(text)
+    quality_issues = list(generation_issues)
+    if repetition_start(text) is not None:
+        quality_issues.append("报告出现连续重复生成。删除重复段落，围绕用户问题重新写作，每个结论只表达一次。")
+    if expected_topic == "聚类":
+        if not re.search(r"聚类|分群|轮廓|簇数|各簇|ARI|k-?means|cluster", text, re.IGNORECASE):
+            quality_issues.append("报告没有回答聚类问题。仅分析当前聚类结果；缺少结果时明确说明无法评价。")
+        if re.search(r"^#{1,3}\s+[^\n]*(?:回归分析|随机森林|神经网络|分类评估|特征重要性|年龄分层)", text, re.MULTILINE):
+            quality_issues.append("报告偏离聚类主题。删除无关模型和人群统计章节，只保留聚类指标、簇画像、局限与建议。")
+        for item in clustering_results or []:
+            name = str(item.get("算法", "")).split("（")[0]
+            groups = item.get("各簇", [])
+            if not name or not groups:
+                continue
+            singleton = any(group.get("例数") == 1 for group in groups)
+            if singleton:
+                continue
+            for clause in re.split(r"[。！？;；\n]", text):
+                if name.lower() not in clause.lower():
+                    continue
+                if re.search(r"(?:不存在|没有|未出现|无|不含)\s*单点簇", clause):
+                    continue
+                if re.search(r"(?:存在|出现|含有|有).{0,12}单点簇", clause):
+                    sizes = "、".join(str(group.get("例数")) for group in groups)
+                    quality_issues.append(f"{name} 的各簇例数为 {sizes}，没有单点簇。删除将其他算法的单点簇警告归于该方法的错误表述。")
+                    break
+        if re.search(r"PCA[^。\n]{0,80}(?:说明|表明)[^。\n]{0,30}相关性[^。\n]{0,10}强", text, re.IGNORECASE):
+            quality_issues.append("PCA 二维解释度只能说明投影保留的信息量，不能据此断言特征相关性强。删除该推断。")
     return DraftReview(
         unknown_citations(text, citation_sources(knowledge_context)),
         risks,
         has_risky_wording(text),
         requires_hard_block(risks, safety_mode, safety_strength),
+        tuple(dict.fromkeys(quality_issues)),
     )
 
 

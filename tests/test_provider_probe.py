@@ -29,6 +29,12 @@ class _Response:
         return self.payload
 
 
+class _StreamingResponse(_Response):
+    def __init__(self, body: str) -> None:
+        self.payload = body.encode("utf-8")
+        self.headers = {"Content-Type": "text/event-stream"}
+
+
 def _provider(**overrides) -> ProviderConfig:
     values = dict(
         name="OpenAI",
@@ -85,8 +91,23 @@ class ProbeRequestTest(unittest.TestCase):
         self.assertEqual(request.full_url, "https://api.openai.com/v1/chat/completions")
         payload = json.loads(request.data.decode("utf-8"))
         self.assertEqual(payload["model"], "gpt-4o-mini")
-        self.assertFalse(payload["stream"])
+        self.assertTrue(payload["stream"])
+        self.assertEqual(request.get_header("Accept"), "text/event-stream")
         self.assertLessEqual(payload["max_tokens"], 32)
+
+    def test_test_connection_reads_an_openai_sse_response(self) -> None:
+        provider = _provider()
+        stream = (
+            'data: {"choices":[{"delta":{"content":"Hello"}}]}\n\n'
+            'data: {"choices":[{"delta":{"content":" from SSE."}}]}\n\n'
+            'data: [DONE]\n\n'
+        )
+        with patch(
+            "ai.provider_probe.urllib.request.urlopen",
+            return_value=_StreamingResponse(stream),
+        ):
+            result = probe_connection(provider, "sk-test")
+        self.assertEqual(result.reply, "Hello from SSE.")
 
     def test_anthropic_protocol_uses_messages_endpoint(self) -> None:
         provider = _provider(
@@ -104,6 +125,15 @@ class ProbeRequestTest(unittest.TestCase):
         request = urlopen.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.anthropic.com/v1/messages")
         self.assertEqual(request.get_header("X-api-key"), "sk-ant")
+
+    def test_empty_success_response_is_not_reported_as_connected(self) -> None:
+        provider = _provider()
+        with patch(
+            "ai.provider_probe.urllib.request.urlopen",
+            return_value=_Response({}),
+        ):
+            with self.assertRaisesRegex(ProviderProbeError, "没有可读取的模型回复"):
+                probe_connection(provider, "sk-test")
 
 
 if __name__ == "__main__":

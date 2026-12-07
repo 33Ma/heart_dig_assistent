@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QComboBox,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -20,7 +21,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from algorithm.dataset import load_dataset
+from algorithm.dataset import Dataset
 from algorithm.classification import ClassificationEvaluation
 from algorithm.regression import RegressionError, RegressionResult, run_logistic_regression
 from algorithm.random_forest import RandomForestError, RandomForestResult, run_random_forest
@@ -300,8 +301,9 @@ class SampleSubNav(QFrame):
         self.buttons: dict[str, QPushButton] = {}
         for key, text, icon in (
             ("regression", "回归分析", "chart"),
-            ("neural", "神经网络分析", "sparkles"),
+            ("neural", "神经网络分析", "chart"),
             ("forest", "随机森林分析", "grid"),
+            ("knn", "KNN 分类分析", "users"),
             ("evaluation", "分类评估", "gauge"),
         ):
             button = QPushButton(text)
@@ -417,7 +419,7 @@ class RegressionAnalysisPage(QWidget):
         validation_layout.addWidget(_label("算法版本 1.0.0-regression", size=10, color=COLORS["primary"], bold=True))
         root.addWidget(validation)
         chart_card = QFrame()
-        chart_card.setObjectName("sampleCard")
+        chart_card.setObjectName("samplePrimary")
         chart_layout = QVBoxLayout(chart_card)
         chart_layout.setContentsMargins(20, 14, 20, 14)
         chart_layout.setSpacing(6)
@@ -560,7 +562,7 @@ class RandomForestAnalysisPage(QWidget):
         body.addWidget(validation, 1)
         root.addLayout(body)
         chart_card = QFrame()
-        chart_card.setObjectName("sampleCard")
+        chart_card.setObjectName("samplePrimary")
         chart_layout = QVBoxLayout(chart_card)
         chart_layout.setContentsMargins(20, 14, 20, 14)
         chart_layout.setSpacing(6)
@@ -602,6 +604,9 @@ class NeuralNetworkAnalysisPage(QWidget):
         self.training_status = _label("模型已完成", size=9, color=COLORS["success"], bold=True)
         header.addWidget(self.training_status, 0, Qt.AlignmentFlag.AlignVCenter)
         root.addLayout(header)
+        self.training_progress = _busy_progress()
+        self.training_progress.hide()
+        root.addWidget(self.training_progress)
 
         metrics = QGridLayout()
         metrics.setSpacing(16)
@@ -665,7 +670,7 @@ class NeuralNetworkAnalysisPage(QWidget):
             root.addWidget(self._classification_row(validation.classification))
 
         chart_card = QFrame()
-        chart_card.setObjectName("sampleCard")
+        chart_card.setObjectName("samplePrimary")
         chart_layout = QVBoxLayout(chart_card)
         chart_layout.setContentsMargins(20, 14, 20, 14)
         chart_layout.setSpacing(6)
@@ -691,6 +696,7 @@ class NeuralNetworkAnalysisPage(QWidget):
         self.training_status.setStyleSheet(
             f"color: {COLORS['orange'] if training else COLORS['success']}; background: transparent;"
         )
+        self.training_progress.setVisible(training)
 
     @staticmethod
     def _classification_row(metrics: ClassificationMetrics) -> QWidget:
@@ -744,10 +750,11 @@ class NeuralNetworkAnalysisPage(QWidget):
         return holder
 
 class SampleAnalysisPage(QWidget):
-    """Sample-analysis shell with regression, neural-network, forest and evaluation tabs."""
+    """Sample-analysis shell with classifier analysis and comparison tabs."""
 
     regression_changed = Signal(object)
     neural_structure_requested = Signal(tuple)
+    knn_neighbors_requested = Signal(int)
     evaluation_requested = Signal()
 
     def __init__(
@@ -757,8 +764,11 @@ class SampleAnalysisPage(QWidget):
         neural_result: NeuralNetworkResult | None = None,
         evaluation_result: ClassificationEvaluation | None = None,
         parent: QWidget | None = None,
+        *,
+        dataset: Dataset,
     ) -> None:
         super().__init__(parent)
+        self.dataset = dataset
         self.setMinimumSize(1120, 940)
         layout = QHBoxLayout(self)
         layout.setContentsMargins(24, 24, 24, 24)
@@ -772,7 +782,9 @@ class SampleAnalysisPage(QWidget):
         self._set_regression_page(result)
 
         if neural_result is None:
-            self._neural_placeholder = self._placeholder("神经网络分析", "正在准备多层感知机分析…")
+            self._neural_placeholder = self._placeholder(
+                "神经网络分析", "正在准备多层感知机分析…", loading=True
+            )
             self._indices["neural"] = self.stack.addWidget(self._neural_placeholder)
         else:
             self._neural_placeholder = None
@@ -781,21 +793,34 @@ class SampleAnalysisPage(QWidget):
             self._indices["neural"] = self.stack.addWidget(neural_page)
 
         if forest_result is None:
-            self._forest_placeholder = self._placeholder("随机森林分析", "正在准备随机森林分析…")
+            self._forest_placeholder = self._placeholder(
+                "随机森林分析", "正在准备随机森林分析…", loading=True
+            )
             self._indices["forest"] = self.stack.addWidget(self._forest_placeholder)
         else:
             self._forest_placeholder = None
             self._indices["forest"] = self.stack.addWidget(RandomForestAnalysisPage(forest_result))
 
         if evaluation_result is None:
+            self._knn_placeholder = self._placeholder(
+                "KNN 分类分析", "正在后台计算 KNN 与其他模型的分类结果…", loading=True
+            )
+            self._indices["knn"] = self.stack.addWidget(self._knn_placeholder)
+        else:
+            self._knn_placeholder = None
+            self._indices["knn"] = self.stack.addWidget(
+                self._classification_page(evaluation_result, model_key="knn")
+            )
+
+        if evaluation_result is None:
             self._evaluation_placeholder = self._placeholder(
-                "分类评估", "正在同一份折外概率上对照三个模型…"
+                "分类评估", "正在使用相同交叉验证折对照四个模型…", loading=True
             )
             self._indices["evaluation"] = self.stack.addWidget(self._evaluation_placeholder)
         else:
             self._evaluation_placeholder = None
             self._indices["evaluation"] = self.stack.addWidget(
-                ClassificationEvaluationPage(evaluation_result)
+                self._classification_page(evaluation_result)
             )
 
         self.subnav.changed.connect(self._on_subnav)
@@ -807,7 +832,7 @@ class SampleAnalysisPage(QWidget):
         if index is None:
             return
         self.stack.setCurrentIndex(index)
-        if key == "evaluation":
+        if key in {"knn", "evaluation"}:
             self.evaluation_requested.emit()
 
     def _replace_tab(self, key: str, page: QWidget) -> None:
@@ -848,16 +873,33 @@ class SampleAnalysisPage(QWidget):
             self._connect_neural_page(self._neural_page)
         self._neural_placeholder = None
 
-    def set_evaluation_result(self, result: ClassificationEvaluation | None, error: str = "") -> None:
-        """Replace the classification-evaluation placeholder when the task finishes."""
+    def _classification_page(
+        self, result: ClassificationEvaluation, *, model_key: str | None = None
+    ) -> ClassificationEvaluationPage:
+        page = ClassificationEvaluationPage(result, model_key=model_key)
+        page.knn_neighbors_requested.connect(self.knn_neighbors_requested.emit)
+        return page
 
-        page = (
-            ClassificationEvaluationPage(result)
-            if result is not None
-            else self._placeholder("分类评估暂不可用", error or "请稍后重试。")
-        )
-        self._replace_tab("evaluation", page)
+    def set_evaluation_result(self, result: ClassificationEvaluation | None, error: str = "") -> None:
+        """Update both analysis views from the same comparison result."""
+
+        for key, title in (("evaluation", "分类评估"), ("knn", "KNN 分类分析")):
+            old = self.stack.widget(self._indices[key])
+            if result is not None:
+                page = self._classification_page(result, model_key="knn" if key == "knn" else None)
+                self._replace_tab(key, page)
+            elif isinstance(old, ClassificationEvaluationPage):
+                old.set_knn_error(error or "请稍后重试")
+            else:
+                self._replace_tab(key, self._placeholder(f"{title}暂不可用", error or "请稍后重试。"))
         self._evaluation_placeholder = None
+        self._knn_placeholder = None
+
+    def set_knn_loading(self, neighbors: int) -> None:
+        for key in ("knn", "evaluation"):
+            page = self.stack.widget(self._indices[key])
+            if isinstance(page, ClassificationEvaluationPage):
+                page.set_knn_loading(neighbors)
 
     def set_neural_loading(self, structure: tuple[int, ...]) -> None:
         if self._neural_page is not None:
@@ -878,14 +920,14 @@ class SampleAnalysisPage(QWidget):
 
     def _run_regression(self, predictors: tuple[str, ...]) -> None:
         try:
-            result = run_logistic_regression(load_dataset(), predictors=predictors)
+            result = run_logistic_regression(self.dataset, predictors=predictors)
         except RegressionError:
             return
         self._set_regression_page(result)
         self.regression_changed.emit(result)
 
     @staticmethod
-    def _placeholder(title: str, detail: str) -> QWidget:
+    def _placeholder(title: str, detail: str, *, loading: bool = False) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.addStretch(1)
@@ -895,14 +937,30 @@ class SampleAnalysisPage(QWidget):
         card_layout.setContentsMargins(40, 36, 40, 36)
         card_layout.addWidget(_label(title, size=18, color=COLORS["text"], bold=True), 0, Qt.AlignmentFlag.AlignHCenter)
         card_layout.addWidget(_label(detail, size=11, color=COLORS["text_secondary"]), 0, Qt.AlignmentFlag.AlignHCenter)
+        if loading:
+            card_layout.addSpacing(8)
+            card_layout.addWidget(_busy_progress(), 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(card, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addStretch(1)
         return page
 
 
+def _busy_progress() -> QProgressBar:
+    """Create an indeterminate progress bar for CPU-bound sample analyses."""
+
+    bar = QProgressBar()
+    bar.setObjectName("sampleBusy")
+    bar.setRange(0, 0)
+    bar.setTextVisible(False)
+    bar.setFixedHeight(6)
+    bar.setMinimumWidth(260)
+    return bar
+
+
 def sample_stylesheet() -> str:
     return f"""
 QFrame#sampleCard {{ background: {COLORS["surface"]}; border: 1px solid {COLORS["border"]}; border-radius: 16px; }}
+QFrame#samplePrimary {{ background: transparent; border: none; border-radius: 0; }}
 QFrame#sampleSubNav {{ background: transparent; border: none; }}
 QPushButton#sampleSubButton {{ background: transparent; border: none; border-radius: 9px; color: {COLORS["text_secondary"]}; text-align: left; padding: 0 12px; font-size: 11px; }}
 QPushButton#sampleSubButton:checked {{ background: {COLORS["primary"]}; color: {COLORS["surface"]}; font-weight: 700; }}
@@ -912,6 +970,8 @@ QPushButton#samplePrimary {{ background: {COLORS["primary"]}; border: none; bord
 QPushButton#sampleSubtle {{ background: {COLORS["primary_light"]}; border: 1px solid {COLORS["info_border"]}; border-radius: 7px; color: {COLORS["primary"]}; padding: 0 10px; font-size: 10px; font-weight: 700; }}
 QFrame#sampleTableHeader {{ background: {COLORS["surface_alt"]}; border: none; border-radius: 7px; min-height: 28px; }}
 QFrame#sampleTableLine {{ background: transparent; border: none; border-bottom: 1px solid {COLORS["grid"]}; min-height: 37px; }}
+QProgressBar#sampleBusy {{ background: {COLORS["grid"]}; border: none; border-radius: 3px; }}
+QProgressBar#sampleBusy::chunk {{ background: {COLORS["primary"]}; border-radius: 3px; }}
 """
 
 

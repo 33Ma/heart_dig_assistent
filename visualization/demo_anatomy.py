@@ -148,7 +148,7 @@ def _tube_fields(axis, paths, hollow):
     return box, outer, inner
 
 
-def build_phantom(axis, spacing, *, include_anatomy):
+def build_phantom(axis, spacing, *, include_anatomy, include_lesion=True):
     volume = np.full((axis.size,)*3, -1000, np.float32)
     parts = []
 
@@ -183,9 +183,10 @@ def build_phantom(axis, spacing, *, include_anatomy):
     rv = np.maximum(rv, 5-lv)  # septum between LV and crescent-shaped RV
     inner = np.maximum(np.minimum(lv, rv), outer+5)
     add("心室肌", "#a54f49", box, outer, inner, 105, 375)
-    # Retain a focal high-attenuation inclusion in the synthetic CT.
-    focus = ((x-39)/4.5)**2 + ((y+11)/5)**2 + ((z-3)/5)**2
-    volume[box][(focus < 1) & (outer < -1)] = 650
+    if include_lesion:
+        # Retain a focal high-attenuation inclusion in the synthetic CT.
+        focus = ((x-39)/4.5)**2 + ((y+11)/5)**2 + ((z-3)/5)**2
+        volume[box][(focus < 1) & (outer < -1)] = 650
 
     for name, color, center, radii, tilt, blood in (
         ("右心房", "#a76362", (-25, 5, 19), (21, 20, 22), -0.22, 315),

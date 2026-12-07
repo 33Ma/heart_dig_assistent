@@ -1,4 +1,4 @@
-"""特征洞察页: permutation importance, single-feature discrimination,
+"""特征贡献页: permutation importance, single-feature discrimination,
 group differences and the correlation structure of the continuous columns.
 """
 
@@ -56,9 +56,14 @@ def _text(
     painter.drawText(rect, int(align), text)
 
 
-def _card(title: str, subtitle: str = "") -> tuple[QFrame, QVBoxLayout]:
+def _card(
+    title: str,
+    subtitle: str = "",
+    *,
+    primary: bool = False,
+) -> tuple[QFrame, QVBoxLayout]:
     card = QFrame()
-    card.setObjectName("insightCard")
+    card.setObjectName("insightPrimary" if primary else "insightCard")
     layout = QVBoxLayout(card)
     layout.setContentsMargins(18, 14, 18, 14)
     layout.setSpacing(8)
@@ -345,7 +350,7 @@ class _GroupTable(QWidget):
 # page
 # --------------------------------------------------------------------------- #
 class FeatureInsightPage(QWidget):
-    """特征洞察: what the model relies on, and what each feature says alone."""
+    """特征贡献: what the model relies on, and what each feature says alone."""
 
     def __init__(self, result: FeatureInsightResult, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -370,7 +375,7 @@ class FeatureInsightPage(QWidget):
 
         titles = QVBoxLayout()
         titles.setSpacing(1)
-        titles.addWidget(_label("特征洞察总览", size=15, bold=True))
+        titles.addWidget(_label("特征贡献总览", size=15, bold=True))
         titles.addWidget(
             _label(
                 f"{len(result.features)} 个特征 · {result.n} 例（阳性 {result.positive}） · "
@@ -394,6 +399,7 @@ class FeatureInsightPage(QWidget):
         importance_card, importance_body = _card(
             "置换重要性",
             "打乱该特征后验证折 AUC 的平均下降；越接近 0 说明模型越不依赖它",
+            primary=True,
         )
         importance_card.setMinimumWidth(420)
         importance_items = tuple(
@@ -442,6 +448,7 @@ class FeatureInsightPage(QWidget):
         heatmap_card, heatmap_body = _card(
             "连续特征相关性",
             "Spearman 秩相关；相关性强的一对特征会互相替代",
+            primary=True,
         )
         heatmap_card.setMinimumWidth(360)
         heatmap_body.addWidget(_CorrelationHeatmap(result), 1)
@@ -472,7 +479,7 @@ class FeatureInsightPage(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(8)
         row.addWidget(
-            _icon_label("sparkles", COLORS["primary"]),
+            _icon_label("info", COLORS["primary"]),
             0,
             Qt.AlignmentFlag.AlignVCenter,
         )
@@ -527,7 +534,8 @@ def _insight_text(result: FeatureInsightResult) -> str:
 
 def feature_stylesheet() -> str:
     return f"""
-QFrame#insightCard {{ background: {COLORS["surface"]}; border: 1px solid {COLORS["border"]}; border-radius: 16px; }}
+ QFrame#insightCard {{ background: {COLORS["surface"]}; border: 1px solid {COLORS["border"]}; border-radius: 16px; }}
+ QFrame#insightPrimary {{ background: transparent; border: none; border-radius: 0; }}
 QFrame#insightTableHead {{ background: {COLORS["surface_alt"]}; border: none; border-radius: 8px; }}
 QFrame#insightTableRow {{ background: transparent; border: none; border-bottom: 1px solid {COLORS["grid"]}; }}
 """

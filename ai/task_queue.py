@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass
 from contextlib import contextmanager
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock, Thread
 from typing import Any, Callable, Mapping
 from uuid import uuid4
 
@@ -40,6 +40,7 @@ class QueueTask:
     updated_at: float
     result: dict[str, Any] | None = None
     last_error: str | None = None
+    max_attempts: int = 3
 
 
 def _default_queue_path() -> Path:
@@ -75,6 +76,7 @@ class DistributedTaskQueue:
 
     def _initialize(self) -> None:
         with self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS task_queue (
@@ -90,10 +92,14 @@ class DistributedTaskQueue:
                     created_at REAL NOT NULL,
                     updated_at REAL NOT NULL,
                     result_json TEXT,
-                    last_error TEXT
+                    last_error TEXT,
+                    max_attempts INTEGER NOT NULL DEFAULT 3
                 )
                 """
             )
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(task_queue)")}
+            if "max_attempts" not in columns:
+                connection.execute("ALTER TABLE task_queue ADD COLUMN max_attempts INTEGER NOT NULL DEFAULT 3")
             connection.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_task_queue_claim
@@ -109,6 +115,7 @@ class DistributedTaskQueue:
         priority: int = 0,
         delay_s: float = 0.0,
         task_id: str | None = None,
+        max_attempts: int = 3,
     ) -> str:
         if not kind.strip():
             raise ValueError("任务类型不能为空")
@@ -119,8 +126,8 @@ class DistributedTaskQueue:
                 """
                 INSERT INTO task_queue
                 (id, kind, payload_json, status, attempts, priority,
-                 available_at, created_at, updated_at)
-                VALUES (?, ?, ?, 'pending', 0, ?, ?, ?, ?)
+                  available_at, created_at, updated_at, max_attempts)
+                VALUES (?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     task_id,
@@ -130,21 +137,35 @@ class DistributedTaskQueue:
                     now + max(0.0, float(delay_s)),
                     now,
                     now,
+                    max(1, int(max_attempts)),
                 ),
             )
         return task_id
 
-    def claim(self, worker_id: str | None = None, *, lease_s: float = 300.0) -> QueueTask | None:
+    def claim(
+        self, worker_id: str | None = None, *, lease_s: float = 300.0,
+        max_attempts: int | None = None,
+    ) -> QueueTask | None:
         owner = worker_id or uuid4().hex
         now = time.time()
         lease_until = now + max(1.0, float(lease_s))
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """
+                UPDATE task_queue
+                SET status = 'failed', lease_owner = NULL, lease_until = NULL,
+                    updated_at = ?, last_error = '任务重试次数已耗尽（含租约过期）'
+                WHERE attempts >= max_attempts
+                  AND (status = 'pending' OR (status = 'running' AND lease_until <= ?))
+                """,
+                (now, now),
+            )
             row = connection.execute(
                 """
                 SELECT * FROM task_queue
                 WHERE (status = 'pending' AND available_at <= ?)
-                   OR (status = 'running' AND lease_until < ?)
+                   OR (status = 'running' AND lease_until <= ?)
                 ORDER BY priority DESC, created_at
                 LIMIT 1
                 """,
@@ -153,19 +174,64 @@ class DistributedTaskQueue:
             if row is None:
                 return None
             attempts = int(row["attempts"]) + 1
+            limit = (
+                max(1, int(max_attempts))
+                if max_attempts is not None and row["attempts"] == 0
+                else int(row["max_attempts"])
+            )
             connection.execute(
                 """
                 UPDATE task_queue
                 SET status = 'running', attempts = ?, lease_owner = ?,
-                    lease_until = ?, updated_at = ?, last_error = NULL
+                    lease_until = ?, updated_at = ?, last_error = NULL, max_attempts = ?
                 WHERE id = ?
                 """,
-                (attempts, owner, lease_until, now, row["id"]),
+                (attempts, owner, lease_until, now, limit, row["id"]),
             )
             updated = connection.execute(
                 "SELECT * FROM task_queue WHERE id = ?", (row["id"],)
             ).fetchone()
         return self._task_from_row(updated)
+
+    def renew(self, task_id: str, worker_id: str, *, lease_s: float = 300.0) -> None:
+        now = time.time()
+        with self._lock, self._connect() as connection:
+            cursor = connection.execute(
+                """
+                UPDATE task_queue SET lease_until = ?, updated_at = ?
+                WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?
+                """,
+                (now + max(1.0, float(lease_s)), now, task_id, worker_id, now),
+            )
+            if cursor.rowcount != 1:
+                raise QueueOwnershipError(f"Worker 无权续租任务：{task_id}")
+
+    @contextmanager
+    def keep_lease(self, task_id: str, worker_id: str, *, lease_s: float = 300.0):
+        stopped = Event()
+        errors: list[Exception] = []
+        interval = min(30.0, max(1.0, float(lease_s)) / 3.0)
+
+        def check_lease() -> None:
+            if errors:
+                raise QueueOwnershipError(f"任务续租失败：{task_id}（{errors[0]}）") from errors[0]
+
+        def heartbeat() -> None:
+            while not stopped.wait(interval):
+                try:
+                    self.renew(task_id, worker_id, lease_s=lease_s)
+                except (QueueError, sqlite3.Error) as exc:
+                    errors.append(exc)
+                    return
+
+        self.renew(task_id, worker_id, lease_s=lease_s)
+        thread = Thread(target=heartbeat, name="cardio-queue-lease", daemon=True)
+        thread.start()
+        try:
+            yield check_lease
+        finally:
+            stopped.set()
+            thread.join()
 
     def ack(
         self,
@@ -181,13 +247,14 @@ class DistributedTaskQueue:
                 UPDATE task_queue
                 SET status = 'completed', lease_owner = NULL, lease_until = NULL,
                     updated_at = ?, result_json = ?, last_error = NULL
-                WHERE id = ? AND status = 'running' AND lease_owner = ?
+                WHERE id = ? AND status = 'running' AND lease_owner = ? AND lease_until > ?
                 """,
                 (
                     now,
                     json.dumps(dict(result or {}), ensure_ascii=False, default=str),
                     task_id,
                     worker_id,
+                    now,
                 ),
             )
             if cursor.rowcount != 1:
@@ -200,27 +267,30 @@ class DistributedTaskQueue:
         error: str,
         *,
         retry_delay_s: float = 5.0,
-        max_attempts: int = 3,
+        max_attempts: int | None = None,
     ) -> str:
         now = time.time()
         with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
             row = connection.execute(
-                "SELECT attempts FROM task_queue WHERE id = ? AND lease_owner = ? AND status = 'running'",
-                (task_id, worker_id),
+                "SELECT attempts, max_attempts FROM task_queue WHERE id = ? AND lease_owner = ? "
+                "AND status = 'running' AND lease_until > ?",
+                (task_id, worker_id, now),
             ).fetchone()
             if row is None:
                 raise QueueOwnershipError(f"Worker 无权失败标记任务：{task_id}")
             attempts = int(row["attempts"])
-            status = "pending" if attempts < max(1, int(max_attempts)) else "failed"
+            limit = int(row["max_attempts"]) if max_attempts is None else max(1, int(max_attempts))
+            status = "pending" if attempts < limit else "failed"
             available_at = now + max(0.0, float(retry_delay_s)) if status == "pending" else now
             connection.execute(
                 """
                 UPDATE task_queue
                 SET status = ?, available_at = ?, lease_owner = NULL, lease_until = NULL,
-                    updated_at = ?, last_error = ?
+                    updated_at = ?, last_error = ?, max_attempts = ?
                 WHERE id = ?
                 """,
-                (status, available_at, now, str(error)[:2000], task_id),
+                (status, available_at, now, str(error)[:2000], limit, task_id),
             )
         return status
 
@@ -254,6 +324,7 @@ class DistributedTaskQueue:
             updated_at=float(row["updated_at"]),
             result=dict(json.loads(row["result_json"])) if row["result_json"] else None,
             last_error=row["last_error"],
+            max_attempts=int(row["max_attempts"]),
         )
 
 
@@ -274,21 +345,23 @@ class QueueWorker:
         self.max_attempts = max_attempts
 
     def run_once(self, handler: Callable[[QueueTask], Mapping[str, Any] | None]) -> bool:
-        task = self.queue.claim(self.worker_id, lease_s=self.lease_s)
+        task = self.queue.claim(self.worker_id, lease_s=self.lease_s, max_attempts=self.max_attempts)
         if task is None:
             return False
         try:
-            result = handler(task)
+            with self.queue.keep_lease(task.id, self.worker_id, lease_s=self.lease_s) as check_lease:
+                result = handler(task)
+                check_lease()
+                self.queue.ack(task.id, self.worker_id, result=result)
+        except QueueOwnershipError as exc:
+            LOGGER.warning("队列任务已失去租约（%s）：%s", task.id, exc)
         except Exception as exc:  # noqa: BLE001 - worker boundary records task failures
-            status = self.queue.fail(
-                task.id,
-                self.worker_id,
-                str(exc),
-                max_attempts=self.max_attempts,
-            )
+            try:
+                status = self.queue.fail(task.id, self.worker_id, str(exc))
+            except QueueOwnershipError:
+                LOGGER.warning("队列任务失败且租约已失效（%s）：%s", task.id, exc)
+                return True
             LOGGER.warning("队列任务失败（%s，状态=%s）：%s", task.id, status, exc)
-        else:
-            self.queue.ack(task.id, self.worker_id, result=result)
         return True
 
 

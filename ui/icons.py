@@ -10,7 +10,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 
 from ui.theme import COLORS
@@ -268,11 +268,6 @@ def draw_icon(
         painter.setPen(Qt.PenStyle.NoPen)
         for x in (5.2, 12.0, 18.8):
             painter.drawEllipse(QPointF(x, 12), 1.35, 1.35)
-    elif kind == "sparkles":
-        path = QPainterPath()
-        _star(path, 10.2, 10.6, 6.6)
-        _star(path, 17.4, 17.6, 3.4)
-        painter.drawPath(path)
     elif kind == "gauge":
         painter.drawArc(QRectF(3.4, 6.4, 17.2, 17.2), 0, 180 * 16)
         painter.drawLine(QPointF(12, 15.0), QPointF(16.4, 10.2))
@@ -293,7 +288,7 @@ def draw_icon(
 
 
 class BrandMark(QWidget):
-    """Rounded gradient tile with the heart-pulse glyph (app logo)."""
+    """Solid accent tile with the heart-pulse glyph (app logo)."""
 
     def __init__(self, size: int = 46, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -305,12 +300,8 @@ class BrandMark(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         rect = QRectF(0.5, 0.5, self.width() - 1, self.height() - 1)
-        gradient = QLinearGradient(rect.topLeft(), rect.bottomRight())
-        gradient.setColorAt(0, QColor("#3A81FF"))
-        gradient.setColorAt(1, QColor("#1C5BEA"))
-
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(gradient)
+        painter.setBrush(QColor(COLORS["primary"]))
         painter.drawRoundedRect(rect, self.width() * 0.304, self.width() * 0.304)
 
         offset = self.width() * 0.152

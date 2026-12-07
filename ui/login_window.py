@@ -12,7 +12,6 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
-    QRadialGradient,
 )
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -34,7 +33,7 @@ from PySide6.QtWidgets import (
 from algorithm.dataset import DEFAULT_DATA_PATH
 from core.auth import DEMO_ACCOUNT, DEMO_PASSWORD, authenticate, register_account
 
-from ui.dashboard_data import DashboardData, retheme_dashboard
+from ui.dashboard_data import DashboardData
 from ui.data_loader import DataLoader
 from ui.icons import BrandMark, IconWidget, make_icon_pixmap
 from ui.main_dashboard import MainDashboard
@@ -188,7 +187,7 @@ class LoginPage(QWidget):
         secure_layout.setContentsMargins(9, 0, 9, 0)
         secure_layout.setSpacing(5)
         secure_layout.addWidget(IconWidget("shield", 12, COLORS["primary"]))
-        self.secure_text = QLabel("安全登录")
+        self.secure_text = QLabel("本机账号")
         self.secure_text.setObjectName("secureText")
         secure_layout.addWidget(self.secure_text)
         brand_row.addWidget(secure_pill)
@@ -196,9 +195,9 @@ class LoginPage(QWidget):
 
         card_layout.addSpacing(25)
 
-        self.title = QLabel("欢迎回来")
+        self.title = QLabel("进入数据工作台")
         self.title.setObjectName("loginTitle")
-        self.subtitle = QLabel("登录以查看最新心脏健康分析")
+        self.subtitle = QLabel("使用本机账号查看数据集和风险分析")
         self.subtitle.setObjectName("loginSubtitle")
         card_layout.addWidget(self.title)
         card_layout.addSpacing(7)
@@ -260,10 +259,10 @@ class LoginPage(QWidget):
         password_label.setObjectName("fieldLabel")
         password_row.addWidget(password_label)
         password_row.addStretch(1)
-        self.forgot_button = QPushButton("忘记密码？")
+        self.forgot_button = QPushButton("无法登录？")
         self.forgot_button.setObjectName("linkButton")
         self.forgot_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.forgot_button.clicked.connect(lambda: self._show_development("找回密码"))
+        self.forgot_button.clicked.connect(lambda: self._show_development("找回本机账号"))
         password_row.addWidget(self.forgot_button)
         card_layout.addLayout(password_row)
         card_layout.addSpacing(7)
@@ -308,14 +307,14 @@ class LoginPage(QWidget):
         self.remember.setCursor(Qt.CursorShape.PointingHandCursor)
         options_row.addWidget(self.remember)
         options_row.addStretch(1)
-        device_label = QLabel("仅限当前设备")
+        device_label = QLabel("仅保存于此设备")
         device_label.setObjectName("deviceHint")
         options_row.addWidget(device_label)
         card_layout.addWidget(self.options)
 
         card_layout.addSpacing(15)
 
-        self.login_button = QPushButton("安全登录")
+        self.login_button = QPushButton("进入工作台")
         self.login_button.setObjectName("primaryButton")
         self.login_button.setFixedHeight(52)
         self.login_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -334,7 +333,7 @@ class LoginPage(QWidget):
         self.demo_hint.setAlignment(Qt.AlignmentFlag.AlignCenter)
         card_layout.addWidget(self.demo_hint)
 
-        self.footer = QLabel("首次使用？点击「账号注册」创建本机账号")
+        self.footer = QLabel("没有本机账号？点击「账号注册」")
         self.footer.setObjectName("cardFooter")
         self.footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.footer.setWordWrap(True)
@@ -364,18 +363,6 @@ class LoginPage(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.fillRect(self.rect(), QColor(COLORS["page"]))
-
-        glow = QRadialGradient(QPointF(self.width() * 0.16, self.height() * 0.12), 410)
-        glow.setColorAt(0.0, QColor(36, 107, 253, 37))
-        glow.setColorAt(1.0, QColor(36, 107, 253, 0))
-        painter.fillRect(self.rect(), glow)
-
-        glow2 = QRadialGradient(
-            QPointF(self.width() * 0.88, self.height() * 0.88), 360
-        )
-        glow2.setColorAt(0.0, QColor(35, 200, 232, 27))
-        glow2.setColorAt(1.0, QColor(35, 200, 232, 0))
-        painter.fillRect(self.rect(), glow2)
 
         grid_pen = QPen(QColor(30, 72, 126, 18))
         grid_pen.setWidthF(1.0)
@@ -436,10 +423,10 @@ class LoginPage(QWidget):
         self.options.setVisible(not registering)
         self.forgot_button.setVisible(not registering)
         self.demo_hint.setVisible(not registering)
-        self.secure_text.setText("账号注册" if registering else "安全登录")
-        self.title.setText("创建账号" if registering else "欢迎回来")
+        self.secure_text.setText("创建本机账号" if registering else "本机账号")
+        self.title.setText("创建本机账号" if registering else "进入数据工作台")
         self.subtitle.setText(
-            "注册后即可登录心脏指标分析系统" if registering else "登录以查看最新心脏健康分析"
+            "账号仅保存于此设备" if registering else "使用本机账号查看数据集和风险分析"
         )
         self.account_field.line_edit.setPlaceholderText(
             "3–64 位字母、数字或 . _ - @" if registering else "请输入邮箱、手机号或工号"
@@ -447,10 +434,10 @@ class LoginPage(QWidget):
         self.password_field.line_edit.setPlaceholderText(
             "8–128 位，须包含字母和数字" if registering else "请输入登录密码"
         )
-        self.login_button.setText("创建账号" if registering else "安全登录")
+        self.login_button.setText("创建本机账号" if registering else "进入工作台")
         self.footer.setText(
-            "账号仅在本机使用，注册后返回登录"
-            if registering else "首次使用？点击「账号注册」创建本机账号"
+            "已有账号？返回密码登录"
+            if registering else "没有本机账号？点击「账号注册」"
         )
         self.message.hide()
         self.account_field.set_invalid(False)
@@ -503,8 +490,12 @@ class LoginPage(QWidget):
         except ValueError as exc:
             self._set_message(str(exc))
             return
-        except (OSError, sqlite3.Error):
-            self._set_message("账号保存失败，请检查本机存储权限或稍后重试")
+        except (OSError, sqlite3.Error) as exc:
+            detail = str(exc).strip()
+            message = "账号保存失败"
+            if detail:
+                message += f"：{detail}"
+            self._set_message(f"{message}。请检查本机存储权限或稍后重试")
             return
         finally:
             self.login_button.setEnabled(True)
@@ -538,8 +529,12 @@ class LoginPage(QWidget):
             return
         try:
             authenticated = authenticate(account, password)
-        except (OSError, sqlite3.Error):
-            self._set_message("账号读取失败，请检查本机存储权限或稍后重试")
+        except (OSError, sqlite3.Error) as exc:
+            detail = str(exc).strip()
+            message = "账号读取失败"
+            if detail:
+                message += f"：{detail}"
+            self._set_message(f"{message}。请检查本机存储权限或稍后重试")
             return
         if not authenticated:
             self.account_field.set_invalid(True)
@@ -557,11 +552,11 @@ class LoginPage(QWidget):
 
         self.password_field.clear()
         self.login_button.setEnabled(False)
-        self.login_button.setText("正在进入工作台")
+        self.login_button.setText("正在打开工作台…")
         self.authenticated.emit(account)
 
     def _show_development(self, feature: str) -> None:
-        QMessageBox.information(self, "开发中", f"{feature}功能开发中，敬请期待。")
+        QMessageBox.information(self, "功能暂未接入", f"{feature}暂未接入当前版本。")
 
 
 class Widget(QWidget):
@@ -612,19 +607,10 @@ class Widget(QWidget):
         self.dashboard.import_requested.connect(self._import_dataset)
 
     def _on_theme_changed(self, _mode: str) -> None:
-        """Rebuild themed pages while preserving the current session state."""
+        """Refresh widgets while keeping the dashboard and its workers alive."""
 
         old_login = self.login_page
-        old_dashboard = self.dashboard
-        showing_dashboard = self.stack.currentWidget() is old_dashboard
-        account = old_dashboard._account
-        data = old_dashboard.data
-        active_page = old_dashboard._active_page
-        showing_sample_analysis = old_dashboard._sample_page is not None
-        sample_regression = old_dashboard._sample_regression_result
-        sample_forest = old_dashboard._sample_forest_result
-        sample_neural = old_dashboard._sample_neural_result
-        sample_dataset = old_dashboard._sample_dataset
+        showing_dashboard = self.stack.currentWidget() is self.dashboard
         login_account = old_login.account_field.text()
         login_password = old_login.password_field.line_edit.text()
         registering = old_login._registering
@@ -633,9 +619,12 @@ class Widget(QWidget):
         message_state = old_login.message.property("state")
         remember = old_login.remember.isChecked()
 
-        self._root_layout.removeWidget(self.stack)
-        self.stack.deleteLater()
-        self._build_pages()
+        self.stack.removeWidget(old_login)
+        old_login.deleteLater()
+        self.login_page = LoginPage(self)
+        self.login_page.setStyleSheet(self._stylesheet())
+        self.login_page.authenticated.connect(self._show_main)
+        self.stack.insertWidget(0, self.login_page)
 
         self.login_page._set_mode(registering)
         self.login_page.account_field.set_text(login_account)
@@ -644,21 +633,8 @@ class Widget(QWidget):
         if login_message:
             self.login_page._set_message(login_message, message_state)
         self.login_page.remember.setChecked(remember)
-        if showing_dashboard:
-            self.dashboard.set_account(account)
-            if self._has_data:
-                self.dashboard.set_data(retheme_dashboard(data))
-                if showing_sample_analysis:
-                    self.dashboard._sample_regression_result = sample_regression
-                    self.dashboard._sample_forest_result = sample_forest
-                    self.dashboard._sample_neural_result = sample_neural
-                    self.dashboard._sample_dataset = sample_dataset
-                    self.dashboard._show_sample_analysis(cached=True)
-            else:
-                self.dashboard.show_empty()
-            if active_page == "系统设置":
-                self.dashboard._show_settings()
-            self.stack.setCurrentWidget(self.dashboard)
+        self.dashboard.refresh_theme()
+        self.stack.setCurrentWidget(self.dashboard if showing_dashboard else self.login_page)
 
     def _show_main(self, account: str) -> None:
         self.dashboard.set_account(account)
@@ -676,7 +652,7 @@ class Widget(QWidget):
         """Pick a CSV through the system file dialog and load it in place."""
 
         if self.loader.busy:
-            self.dashboard.show_toast("数据仍在载入，请稍后再试")
+            self.dashboard.show_toast("数据仍在读取，请稍后再试")
             return
 
         path, _ = QFileDialog.getOpenFileName(
@@ -727,12 +703,12 @@ class Widget(QWidget):
                 # Keep the current dataset on screen; the import simply failed.
                 QMessageBox.warning(self, "导入失败", f"无法导入 {name}：\n\n{message}")
             else:
-                self.dashboard.show_error("数据集加载失败", f"{name}：{message}")
+                self.dashboard.show_error("数据集暂时不可用", f"{name}：{message}")
             return
 
         self.dashboard.show_error(
-            "数据集加载失败",
-            f"{message}\n\n请确认 algorithm/data/cleveland.csv 存在且格式正确，然后重试。",
+            "数据集暂时不可用",
+            f"{message}\n\n请检查 CSV 文件是否存在、列名是否完整，然后再试。",
         )
 
     def closeEvent(self, event) -> None:  # noqa: N802
@@ -742,7 +718,7 @@ class Widget(QWidget):
 
     def _show_login(self) -> None:
         self.login_page.login_button.setEnabled(True)
-        self.login_page.login_button.setText("安全登录")
+        self.login_page.login_button.setText("进入工作台")
         self.login_page.message.hide()
         self.stack.setCurrentWidget(self.login_page)
         self.login_page.account_field.set_focus()

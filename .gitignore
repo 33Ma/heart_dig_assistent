@@ -35,3 +35,10 @@ desktop.ini
 
 # Local agent bridge state
 .agent-bridge-data/
+
+# Local agent scratch / verification artifacts
+.codex-tmp/
+.browser-control-verify/
+
+# Local DICOM datasets (large, not part of the source tree)
+data/

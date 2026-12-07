@@ -418,7 +418,13 @@ def _resample(
 # --------------------------------------------------------------------------- #
 # demo data
 # --------------------------------------------------------------------------- #
-def build_demo_volume(size: int = 128, spacing: float = 2.0, *, include_anatomy: bool = False) -> Volume:
+def build_demo_volume(
+    size: int = 128,
+    spacing: float = 2.0,
+    *,
+    include_anatomy: bool = False,
+    include_lesion: bool = True,
+) -> Volume:
     """Sample the cardiac teaching phantom on a centred, isotropic LPS grid.
 
     The optional tissue surfaces and the simulated contrast CT share geometry.
@@ -430,7 +436,9 @@ def build_demo_volume(size: int = 128, spacing: float = 2.0, *, include_anatomy:
     if n < 1 or not np.isfinite(s) or s <= 0:
         raise ValueError("体素数量和间距必须为正值。")
     axis = (np.arange(n, dtype=np.float32) - (n - 1)/2) * s
-    volume, anatomy = build_phantom(axis, s, include_anatomy=include_anatomy)
+    volume, anatomy = build_phantom(
+        axis, s, include_anatomy=include_anatomy, include_lesion=include_lesion
+    )
     return Volume(
         array=volume,
         anatomy=anatomy,

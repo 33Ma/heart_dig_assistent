@@ -96,11 +96,12 @@ def _card(
     subtitle: str = "",
     *,
     extra: QWidget | None = None,
+    primary: bool = False,
 ) -> tuple[QFrame, QVBoxLayout]:
     """Rounded surface card with a title, an optional header widget and a body."""
 
     card = QFrame()
-    card.setObjectName("riskCard")
+    card.setObjectName("riskPrimary" if primary else "riskCard")
     layout = QVBoxLayout(card)
     layout.setContentsMargins(18, 14, 18, 14)
     layout.setSpacing(10)
@@ -166,10 +167,7 @@ class _AgeSparkline(QWidget):
         area.lineTo(coordinates[0].x(), self.height() - inset)
         area.closeSubpath()
 
-        gradient = QLinearGradient(0, inset, 0, self.height() - inset)
-        gradient.setColorAt(0.0, qcolor(self.color.name(), 0.26))
-        gradient.setColorAt(1.0, qcolor(self.color.name(), 0.0))
-        painter.fillPath(area, gradient)
+        painter.fillPath(area, qcolor(self.color.name(), 0.10))
         painter.setPen(QPen(self.color, 1.8, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         painter.drawPath(line)
         painter.end()
@@ -1220,6 +1218,7 @@ class RiskStratificationPage(QWidget):
             "聚类质量（k 扫描）",
             "轮廓系数越高越好；ARI 衡量分群与阳性标签的一致程度",
             extra=selector,
+            primary=True,
         )
         scan_card.setMinimumWidth(440)
         scan_body.addWidget(_KScanChart(clusters), 1)
@@ -1273,6 +1272,7 @@ class RiskStratificationPage(QWidget):
             "PCA 投影",
             f"PC1 {format_number(clusters.explained[0] * 100)}% · "
             f"PC2 {format_number(clusters.explained[1] * 100)}%，一个点 = 一例样本",
+            primary=True,
         )
         scatter_card.setMinimumWidth(520)
         scatter_body.addWidget(_ScatterPlot(clusters, run), 1)
@@ -1476,6 +1476,7 @@ class RiskStratificationPage(QWidget):
 def risk_stylesheet() -> str:
     return f"""
 QFrame#riskCard {{ background: {COLORS["surface"]}; border: 1px solid {COLORS["border"]}; border-radius: 16px; }}
+QFrame#riskPrimary {{ background: transparent; border: none; border-radius: 0; }}
 QFrame#riskTableHead {{ background: {COLORS["surface_alt"]}; border: none; border-radius: 8px; }}
 QFrame#riskTableRow {{ background: transparent; border: none; border-bottom: 1px solid {COLORS["grid"]}; }}
 QPushButton#riskPrimary {{

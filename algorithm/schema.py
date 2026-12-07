@@ -48,12 +48,41 @@ COLUMNS = (
     ColumnSpec("oldpeak", "ST 压低", "float", "mm", -5, 10),
     ColumnSpec("slope", "ST 段斜率", "int", "", 1, 3),
     ColumnSpec("ca", "主要血管数", "int", "根", 0, 3, nullable=True),
-    ColumnSpec("thal", "地中海贫血", "int", "", 0, 7, nullable=True),
+    ColumnSpec("thal", "铊负荷试验", "int", "", 0, 7, nullable=True),
     ColumnSpec(TARGET_COLUMN, "诊断结果", "int", "", 0, 4),
 )
 
 COLUMN_BY_NAME = {spec.name: spec for spec in COLUMNS}
 REQUIRED_COLUMNS = tuple(spec.name for spec in COLUMNS)
+
+COLUMN_DESCRIPTIONS = {
+    "age": "受试者年龄。",
+    "sex": "数据集记录的性别编码。",
+    "cp": "胸痛症状类型；编码表示类别，不能按数值大小解释严重程度。",
+    "trestbps": "入院时测得的静息血压。",
+    "chol": "血清胆固醇水平。",
+    "fbs": "空腹血糖是否大于 120 mg/dl 的标记，不是血糖测量值。",
+    "restecg": "静息心电图结果。",
+    "thalach": "运动测试中达到的最大心率。",
+    "exang": "运动是否诱发心绞痛。",
+    "oldpeak": "运动相对于静息时的 ST 段压低。",
+    "slope": "运动峰值时 ST 段的斜率类型。",
+    "ca": "透视检查显示的主要血管数。",
+    "thal": "铊负荷试验的灌注结果；不是地中海贫血诊断。",
+    "target": "数据集的诊断结局；0 为阴性，1–4 均计为阳性。此列不作为预测特征。",
+}
+
+CATEGORY_LABELS = {
+    "sex": {0: "女性", 1: "男性"},
+    "cp": {1: "典型心绞痛", 2: "非典型心绞痛", 3: "非心绞痛性胸痛", 4: "无症状"},
+    "fbs": {0: "≤120 mg/dl", 1: ">120 mg/dl"},
+    "restecg": {0: "正常", 1: "ST-T 波异常", 2: "可能或确定的左心室肥大"},
+    "exang": {0: "否", 1: "是"},
+    "slope": {1: "上斜型", 2: "平坦型", 3: "下斜型"},
+    "ca": {0: "0 根", 1: "1 根", 2: "2 根", 3: "3 根"},
+    "thal": {3: "正常", 6: "固定缺损", 7: "可逆缺损"},
+    "target": {0: "阴性", 1: "阳性 1 级", 2: "阳性 2 级", 3: "阳性 3 级", 4: "阳性 4 级"},
+}
 
 #: Age bands used by the workbench, inclusive on both ends.
 AGE_BANDS = (

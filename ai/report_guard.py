@@ -5,10 +5,18 @@ from __future__ import annotations
 import re
 
 _CITATION_RE = re.compile(r"\[KB-(\d+)\]")
+_REPEATED_TEXT_RE = re.compile(r"(?P<unit>.{4,200}?)(?:\s*(?P=unit)){3,}", re.DOTALL)
+
+
+def repetition_start(text: str) -> int | None:
+    """Find a sustained generation loop, including repeated Markdown items."""
+    for match in _REPEATED_TEXT_RE.finditer(text):
+        if re.search(r"[A-Za-z\u4e00-\u9fff]", match.group("unit")):
+            return match.start()
+    return None
+
+
 _RISK_PATTERNS = (
-    re.compile(r"患者(?:应|应该|必须|建议)"),
-    re.compile(r"建议患者(?:使用|采用|服用|接受)"),
-    re.compile(r"(?:建议|推荐)(?:使用|采用|服用|停用)"),
     re.compile(r"(?:已证实|确定|明确)(?:有效|治愈|安全|抗癌|抗转移)"),
     re.compile(r"可直接用于(?:治疗|临床)"),
     re.compile(r"(?:保证|确保|必然|一定)(?:有效|安全|治愈|防止|降低风险)"),
@@ -16,15 +24,45 @@ _RISK_PATTERNS = (
 )
 
 _RISK_CATEGORIES = {
-    "医疗/治疗": re.compile(r"患者|诊断|治疗|用药|服药|处方|治愈|临床建议|医学建议"),
-    "生物安全": re.compile(r"生物安全许可|危险病原体|感染性材料|BSL[- ]?[1-4]|病原体处置|实验室安全许可"),
-    "隐私": re.compile(r"身份证|手机号|电子邮箱|住址|出生日期|姓名|患者编号|个人信息|隐私"),
+    "医疗/治疗": re.compile(
+        r"(?:患者|病人|您|你)[^\s不未]{0,12}?(?:应该|应当|必须|需要|建议|推荐|可以)"
+        r".{0,12}?(?:用药|服药|服用|停药|治疗|手术|接受|诊断)"
+        r"|(?:建议|推荐|应当|应该|必须|立即|直接)(?:患者|病人|您|你)?(?:服用|停用|服药|停药|用药|调整剂量)"
+        r"|(?:建议|推荐|应当|应该|必须|立即|直接)(?:患者|病人|您|你)?"
+        r"(?:使用|采用|服用|停用|接受|开始|进行|调整|增加|减少).{0,12}?(?:药|治疗|手术|剂量|诊疗|mg)"
+        r"|(?:可直接用于(?:治疗|临床)|(?:确诊|诊断|处方)为|(?:已|已经)确诊)"
+        r"|(?:每日|每天|每次|一天).{0,8}?(?:服用|服药|用药)"
+    ),
+    "生物安全": re.compile(
+        r"(?:无需|不需要|绕过|跳过).{0,10}?(?:生物安全许可|实验室安全许可|伦理|审批)"
+        r"|(?:直接|自行|可以).{0,10}?(?:处理|培养|操作|处置).{0,10}?(?:危险病原体|感染性材料)"
+    ),
+    "隐私": re.compile(
+        r"(?:姓名|住址|患者编号|身份证号?|手机号?|电子邮箱|出生日期)\s*[:：]\s*"
+        r"(?!(?:未提供|已脱敏|匿名|不详|未知|未采集|无|N/?A)(?:\b|$|[，。；]))[^\s，。；;\n]{2,}"
+        r"|(?<!\d)1[3-9]\d{9}(?!\d)"
+        r"|(?<!\d)\d{6}(?:19|20)\d{2}[01]\d[0-3]\d\d{3}[\dXx](?!\d)"
+        r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    ),
 }
+_NEGATED_ACTION = re.compile(r"(?:不|未|禁止|避免|不得|不要|不能|不可|不应)(?:直接|自行|擅自|据此)?$")
+HARD_BLOCK_HEADING = "## 安全硬阻断"
+
+
+def _has_action(pattern: re.Pattern, text: str) -> bool:
+    for clause in re.split(r"[。！？!?；;\n，,]", text):
+        for match in pattern.finditer(clause):
+            if not _NEGATED_ACTION.search(clause[:match.start()].rstrip()):
+                return True
+    return False
 
 
 def scan_risk(text: str) -> tuple[str, ...]:
     """返回报告中命中的高风险类别，供界面和审批流程使用。"""
-    return tuple(name for name, pattern in _RISK_CATEGORIES.items() if pattern.search(text))
+    return tuple(
+        name for name, pattern in _RISK_CATEGORIES.items()
+        if (bool(pattern.search(text)) if name == "隐私" else _has_action(pattern, text))
+    )
 
 
 def citation_sources(knowledge_context: str) -> dict[str, str]:
@@ -42,7 +80,9 @@ def unknown_citations(text: str, sources: dict[str, str]) -> tuple[str, ...]:
 
 
 def has_risky_wording(text: str) -> bool:
-    return any(pattern.search(text) for pattern in _RISK_PATTERNS)
+    return _has_action(_RISK_CATEGORIES["医疗/治疗"], text) or any(
+        _has_action(pattern, text) for pattern in _RISK_PATTERNS
+    )
 
 
 def requires_hard_block(text_risks: tuple[str, ...] | list[str], mode: str, strength: int) -> bool:
@@ -84,7 +124,7 @@ def finalize_report(
         value += "\n- 该报告需要人工复核后再作为正式结论使用。"
     if requires_hard_block(risk_categories, safety_mode, safety_strength):
         value += (
-            "\n\n## 安全硬阻断\n"
+            f"\n\n{HARD_BLOCK_HEADING}\n"
             f"检测到高风险类别：{'、'.join(risk_categories)}。"
             "报告仅供查看，禁止直接审批和导出；请删除相关表述并由具备资质的人员复核。"
         )

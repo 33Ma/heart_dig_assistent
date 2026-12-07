@@ -1,0 +1,134 @@
+{
+  "status": "training_completed_model_exported_endpoint_live",
+  "created_date": "2026-11-29",
+  "updated_at": "2026-11-30T20:50:00+08:00",
+  "task_name": "Doubao-Seed-2-0-lite-Cardio",
+  "requested_custom_model_name": "Doubao-Seed-2.0-lite-Cardio",
+  "naming_notes": {
+    "job_name_rule": "Ark 精调任务名只接受字母/数字/连字符，点号会被拒绝（The specified parameter Name is invalid.）",
+    "custom_model_name_rule": "自定义模型名同样拒绝点号，实际落地为 Doubao-Seed-2-0-lite-Cardio",
+    "requested_display_name_note": "完整展示名写入任务 description；API 的 model 字段必须用接入点 ID"
+  },
+  "result": {
+    "successful_job_id": "mcj-20261130151252-dbs4k",
+    "custom_model_id": "cm-20261130154752-z9v8m",
+    "custom_model_name": "Doubao-Seed-2-0-lite-Cardio",
+    "custom_model_status": "Ready",
+    "deploy_types": ["Shared"],
+    "inference_types": ["token"],
+    "endpoint_id": "ep-20261130203249-gdvvt",
+    "endpoint_status": "Running",
+    "endpoint_name": "cardio-lora",
+    "billing": "按 token（共享推理，无按小时模型单元费用）",
+    "note": "接入点开启 thinking 时单次约 250s；关闭 thinking 后约 17s"
+  },
+  "foundation_model": {
+    "requested_display_name": "Doubao-Seed-2.0-lite",
+    "ark_model_name": "doubao-seed-2-0-lite",
+    "model_version": "260428",
+    "model_id": "doubao-seed-2-0-lite-260428",
+    "region": "cn-beijing"
+  },
+  "customization": {
+    "type": "FinetuneLoRA",
+    "method": "SFT-LoRA",
+    "epoch": 3,
+    "learning_rate": "0.00003",
+    "lora_rank": 32,
+    "lora_rank_note": "传 8 被平台拒绝（Operation is denied because the specified Hyperparameter lora_rank is invalid.），32 通过",
+    "batch_size": 48,
+    "seq_len": 32768,
+    "warmup_step_rate": 0.05,
+    "save_model_per_epoch": 1,
+    "save_model_limit": 2,
+    "shuffle_random_seed": 20261129,
+    "output_compression_strategies": [],
+    "reason": "1600 条合成候选语料用于 Demo，先按中等训练强度验证任务有效性，再按验证集与固定测试集调参。"
+  },
+  "blocker": {
+    "type": "account_service_not_opened",
+    "service": "KMS（密钥管理服务）",
+    "region": "cn-beijing",
+    "platform_message": "The KMS service not open yet, please open the service and try again later.",
+    "platform_reason": "InvalidKmsTrn",
+    "verification": {
+      "method": "使用账号 STS 直接调用 KMS DescribeKeyrings（Volcengine V4 签名）",
+      "http_status": 403,
+      "error_code": "KMS_ServiceNotOpen",
+      "checked_at": "2026-11-29T23:12:00+08:00"
+    },
+    "fix": "在方舟开通管理页开通 KMS 服务（免费）；不要购买 KMS 控制台\"开通实例\"的用户密钥资源包（50 把软件密钥 149 元/月 + 标准性能 650 元/月，最低约 799 元/月，方舟 ManagedKeyring 不需要）",
+    "console_links": [
+      "https://console.volcengine.com/kms/region:kms+cn-beijing",
+      "https://console.volcengine.com/ark/region:ark+cn-beijing/openManagement?advancedActiveKey=cloudProduct&OpenCloudProductVisible=true"
+    ]
+  },
+  "cost": {
+    "token_estimate": 815095,
+    "token_estimate_lines": 1289,
+    "token_source": "uploaded_local",
+    "unit_price": 0.04,
+    "unit_code": "元/千tokens",
+    "charge_type": "LoraFinetune",
+    "epoch": 3,
+    "formula": "max(815095, 1000) * 0.04 * 3 / 1000 = 97.8114",
+    "amount_cny": 97.8114,
+    "account_balance_cny": 100,
+    "note": "三次失败任务均在创建后 1 秒内被拒绝，通常不计训练费，可在账单页复核"
+  },
+  "dataset": {
+    "schema_type": "LLMSft",
+    "format": "JSONL，每行一个 messages 对象（system/user/assistant）",
+    "train_count": 1280,
+    "validation_count": 160,
+    "test_count": 160,
+    "train_file": "D:/code/large_model_softs/heart_dig_assistent/heart_dig_assistent/ai/微调语料/其他微调语料/PE_FewShots_1600条/train_1280条.jsonl",
+    "validation_file": "D:/code/large_model_softs/heart_dig_assistent/heart_dig_assistent/ai/微调语料/其他微调语料/PE_FewShots_1600条/validation_160条.jsonl",
+    "test_file": "D:/code/large_model_softs/heart_dig_assistent/heart_dig_assistent/ai/微调语料/其他微调语料/PE_FewShots_1600条/test_160条.jsonl",
+    "synthesis_prompt_file_not_for_sft": "D:/code/large_model_softs/heart_dig_assistent/heart_dig_assistent/ai/微调语料/其他微调语料/PE_FewShots_1600条/PE_FewShots_扩充提示_600任务.jsonl",
+    "uploaded_tos_bucket": "ark-auto-2132148410-cn-beijing-default"
+  },
+  "jobs": [
+    {
+      "id": "mcj-20261129224943-zkvxw",
+      "name": "CardioLoRA2026",
+      "created_at": "2026-11-29T22:49:43+08:00",
+      "phase": "Failed",
+      "reason": "InvalidKmsTrn",
+      "message": "The KMS service not open yet, please open the service and try again later.",
+      "hyperparameters": {"epoch": "3", "learning_rate": "0.00003", "lora_rank": "32", "batch_size": "48"}
+    },
+    {
+      "id": "mcj-20261129225916-t5txj",
+      "name": "CardioLoRA2026R2",
+      "created_at": "2026-11-29T22:59:16+08:00",
+      "phase": "Failed",
+      "reason": "InvalidKmsTrn",
+      "message": "The KMS service not open yet, please open the service and try again later.",
+      "hyperparameters": {"epoch": "3", "learning_rate": "0.00003", "lora_rank": "32", "batch_size": "48"}
+    },
+    {
+      "id": "mcj-20261129230720-lrgzx",
+      "name": "Doubao-Seed-2-0-lite-Cardio",
+      "created_at": "2026-11-29T23:07:20+08:00",
+      "phase": "Failed",
+      "reason": "InvalidKmsTrn",
+      "message": "The KMS service not open yet, please open the service and try again later.",
+      "hyperparameters": {"epoch": "3", "learning_rate": "0.00003", "lora_rank": "32", "batch_size": "48", "seq_len": "32768", "warmup_step_rate": "0.05"}
+    }
+  ],
+  "next_actions": [
+    "在控制台开通 KMS（cn-beijing）",
+    "重新执行 README 中的 create 命令（--yes），拿到新的 job-id",
+    "arkcli train finetune watch <job-id>，完成后取 metrics 评估",
+    "models custommodel update <id> --name \"Doubao-Seed-2.0-lite-Cardio\"",
+    "按 W4A8C16 量化并创建推理接入点，回填 Endpoint ID"
+  ],
+  "official_references": [
+    "https://docs.volcengine.com/docs/ark/supervised-fine-tuning-best-practices?lang=zh",
+    "https://docs.volcengine.com/docs/ark/multimodal-fine-tuning-data-format?lang=zh",
+    "https://docs.volcengine.com/docs/ark/inference-and-training?lang=zh",
+    "https://docs.volcengine.com/docs/ark/model-list?lang=zh",
+    "https://ark.volcengine.com/region:cn-beijing/docs/fine-tuning-security-protection-overview"
+  ]
+}

@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
 )
 
 from ai.report_generator import AIReportCancelled, AIReportError, AIReportService
+from ai.report_guard import HARD_BLOCK_HEADING
 from ai.report_settings import (
     ReportProviderSettings,
     load_report_settings,
@@ -109,6 +110,14 @@ def build_cardio_report_record(
     Every analysis is optional: the record only carries the sections whose
     results were passed in, and the report prompt is fed the same structure.
     """
+
+    if data.analysis_dataset is not None:
+        results = (regression, random_forest, neural, risk, evaluation, features, *(clusters or ()))
+        if any(
+            result is not None and result.dataset_fingerprint != data.analysis_dataset.fingerprint
+            for result in results
+        ):
+            raise ValueError("分析结果与当前数据集不一致，请重新运行分析。")
 
     metrics = tuple(
         ReportMetric(metric.label, f"{metric.value}{metric.unit}", metric.badge)
@@ -388,12 +397,25 @@ def build_cardio_report_record(
                 "候选簇数": [run.k for run in item.runs],
                 "选定簇数": item.selected.k,
                 "轮廓系数": round(item.selected.metric.silhouette, 6),
+                "CH指数": round(item.selected.metric.calinski_harabasz, 6),
+                "DB指数": round(item.selected.metric.davies_bouldin, 6),
                 "ARI（与阳性标签）": round(item.selected.metric.ari, 6),
+                "存在单点簇": item.has_singletons,
+                "候选簇评估": [
+                    {
+                        "簇数": run.k,
+                        "轮廓系数": round(run.metric.silhouette, 6),
+                        "CH指数": round(run.metric.calinski_harabasz, 6),
+                        "DB指数": round(run.metric.davies_bouldin, 6),
+                    }
+                    for run in item.runs
+                ],
                 "PCA解释度": [round(value, 6) for value in item.explained],
                 "各簇": [
                     {
                         "簇": group.label,
                         "例数": group.count,
+                        "占比（%）": round(group.percent, 2),
                         "阳性率": round(group.positive_rate, 2),
                         **{
                             feature.label: round(feature.mean, 2)
@@ -425,6 +447,7 @@ def build_cardio_report_record(
     if evaluation is not None:
         parameters["分类评估"] = {
             "验证方式": f"{evaluation.folds} 折分层交叉验证（折外概率）",
+            "KNN近邻数K": evaluation.knn_neighbors,
             "判定阈值": 0.5,
             "模型对比": [
                 {
@@ -452,7 +475,7 @@ def build_cardio_report_record(
         )
     if features is not None:
         signals = features.features
-        parameters["特征洞察"] = {
+        parameters["特征贡献"] = {
             "方法": f"置换重要性（{features.folds} 折内打乱）+ 单变量 5 折 AUC",
             "特征": [
                 {
@@ -484,13 +507,13 @@ def build_cardio_report_record(
         strongest = max(signals, key=lambda signal: signal.univariate_auc)
         highlights.append(
             ReportHighlight(
-                "特征洞察",
+                "特征贡献",
                 f"模型最依赖「{top.label}」（置换 {top.permutation:+.3f}）；"
                 f"单变量最强「{strongest.label}」（AUC {strongest.univariate_auc:.3f}）",
             )
         )
     return CardioReportRecord(
-        title="Cleveland 心脏风险分析报告",
+        title=f"{data.dataset} 心脏风险分析报告",
         kind_label="心脏病风险与模型评估分析",
         dataset_name=data.dataset,
         created_at=datetime.now(),
@@ -579,7 +602,7 @@ class AIReportDialog(QDialog):
         self.reviewer = ""
         self.reviewed_at: str | None = None
 
-        self.setWindowTitle("CardioScope · AI 分析报告")
+        self.setWindowTitle("CardioScope · AI 报告审核")
         self.setMinimumSize(820, 640)
         self.resize(920, 720)
         self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
@@ -588,26 +611,26 @@ class AIReportDialog(QDialog):
         root.setContentsMargins(24, 20, 24, 20)
         root.setSpacing(12)
         title = QHBoxLayout()
-        title.addWidget(self._label("AI 分析报告", 21, "#17283B", 700))
+        title.addWidget(self._label("AI 报告审核", 21, "#17283B", 700))
         title.addStretch(1)
         title.addWidget(self._label(f"当前报告：{record.title}", 10, "#7C8B9D"))
         root.addLayout(title)
-        root.addWidget(self._label("使用系统设置中的 AI 配置，基于当前心脏风险分析结果生成可审阅的中文报告。", 10, "#7C8B9D"))
+        root.addWidget(self._label("根据当前心脏风险分析结果生成草稿，人工确认后才能导出。", 10, "#7C8B9D"))
 
-        root.addWidget(self._label("报告要求（可选）", 10, "#53677B", 700))
+        root.addWidget(self._label("给报告的说明（可选）", 10, "#53677B", 700))
         self.instruction_edit = QTextEdit()
-        self.instruction_edit.setPlaceholderText("例如：重点解释阳性组与阴性组的差异，并用审慎语气说明统计局限性。")
+        self.instruction_edit.setPlaceholderText("例如：先说明阳性组与阴性组差异，再提示样本量和统计局限。")
         self.instruction_edit.setFixedHeight(74)
         root.addWidget(self.instruction_edit)
 
-        root.addWidget(self._label("Markdown 阅读器", 10, "#53677B", 700))
+        root.addWidget(self._label("报告正文", 10, "#53677B", 700))
         self.result_edit = MarkdownViewer()
         self.result_edit.setReadOnly(True)
         root.addWidget(self.result_edit, 1)
         self.status_label = self._label("", 9, "#C24545")
         root.addWidget(self.status_label)
         progress_row = QHBoxLayout()
-        self.agent_progress_label = self._label("等待 Agent 编排", 9, "#60758A")
+        self.agent_progress_label = self._label("等待开始", 9, "#60758A")
         progress_row.addWidget(self.agent_progress_label, 1)
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -664,7 +687,7 @@ class AIReportDialog(QDialog):
         self.reject_button.clicked.connect(self.reject_report)
         self.reject_button.setEnabled(False)
         actions.addWidget(self.reject_button)
-        self.export_button = QPushButton("导出 Markdown")
+        self.export_button = QPushButton("导出报告")
         self.export_button.setFixedSize(110, 36)
         self.export_button.clicked.connect(self.export_report)
         self.export_button.setEnabled(False)
@@ -730,7 +753,7 @@ class AIReportDialog(QDialog):
         self._set_review_buttons(False)
         self.result_edit.clear()
         self.progress_bar.setValue(0)
-        self.agent_progress_label.setText("等待 Agent 编排")
+        self.agent_progress_label.setText("等待开始")
         self._set_status("已清空报告内容，可再次生成。", "#7C8B9D")
 
     def generate_report(self):
@@ -739,14 +762,14 @@ class AIReportDialog(QDialog):
         config = provider_config(self.settings)
         model = self.settings.model.strip() or None
         if not config.base_url:
-            self._set_status("请先在系统设置中填写 API 地址。", "#C24545")
+            self._set_status("请先在系统设置中填写服务地址。", "#C24545")
             return
         if not (model or config.default_model):
             self._set_status("请先在系统设置中选择或填写模型名称。", "#C24545")
             return
         api_key = resolve_api_key(self.settings.provider, self.settings.api_key)
         if config.requires_api_key and not api_key:
-            self._set_status("请先在系统设置中填写 API Key，或在环境变量中配置对应密钥。", "#C24545")
+            self._set_status("请先在系统设置中填写访问密钥，或在环境变量中配置对应密钥。", "#C24545")
             return
         self.result_text = None
         self.approval_status = "pending_review"
@@ -757,8 +780,8 @@ class AIReportDialog(QDialog):
         self._set_review_buttons(False)
         self.result_edit.clear()
         self.progress_bar.setValue(0)
-        self.agent_progress_label.setText("正在启动 Agent 编排…")
-        self._set_status("正在请求模型，请稍候…", "#2B6EDE")
+        self.agent_progress_label.setText("正在生成报告…")
+        self._set_status("正在生成报告，请稍候…", "#2B6EDE")
         self._set_running(True)
 
         thread = QThread(self)
@@ -797,21 +820,21 @@ class AIReportDialog(QDialog):
     @Slot(str)
     def _on_completed(self, text: str):
         self.result_text = text
-        self.approval_status = "blocked" if "## 安全硬阻断" in text else "pending_review"
+        self.approval_status = "blocked" if HARD_BLOCK_HEADING in text else "pending_review"
         self.report_version = "1.0"
         self.rejection_reason = ""
         self.reviewer = ""
         self.reviewed_at = None
         self.result_edit.set_markdown(text)
         if self.approval_status == "blocked":
-            self._set_status("检测到高风险内容，报告已硬阻断，禁止审批和导出。", "#C24545")
-            self.agent_progress_label.setText("✕ 安全硬阻断 · 禁止审批和导出")
+            self._set_status("报告包含高风险内容，已停止生成，不能审核或导出。", "#C24545")
+            self.agent_progress_label.setText("报告已停止，不能审核或导出")
         elif "## 安全审核提示" in text or "## 机器审核结果" in text:
-            self._set_status("报告已生成，需人工复核后再导出。", "#C24545")
-            self.agent_progress_label.setText("△ 等待人工审核 · 可修订或退回")
+            self._set_status("报告已生成，请人工审核后再导出。", "#C24545")
+            self.agent_progress_label.setText("报告已生成，请人工审核后再导出。")
         else:
-            self._set_status("报告生成完成，等待人工审核。", "#0B8B64")
-            self.agent_progress_label.setText("✓ Agent 编排完成 · 等待人工审核")
+            self._set_status("报告已生成，请人工审核后再导出。", "#0B8B64")
+            self.agent_progress_label.setText("报告已生成，请人工审核后再导出。")
         self.progress_bar.setValue(100)
 
         self._set_review_buttons(self.approval_status != "blocked")
@@ -826,7 +849,7 @@ class AIReportDialog(QDialog):
         if not self.result_text or self.is_running():
             return
         if self.approval_status == "blocked":
-            self._set_status("安全硬阻断报告不可审批或导出。", "#C24545")
+            self._set_status("报告已被安全规则拦截，不能审核或导出。", "#C24545")
             return
         self.approval_status = "approved"
         self.reviewer = os.getenv("CARDIOSCOPE_REVIEWER", "local_user")
@@ -838,7 +861,7 @@ class AIReportDialog(QDialog):
         if not self.result_text or self.is_running() or self.approval_status == "blocked":
             return
         editor = QDialog(self)
-        editor.setWindowTitle("修订 AI 报告")
+        editor.setWindowTitle("修订报告")
         editor.resize(760, 560)
         layout = QVBoxLayout(editor)
         text_edit = QTextEdit(editor)
@@ -868,7 +891,7 @@ class AIReportDialog(QDialog):
     def reject_report(self):
         if not self.result_text or self.is_running() or self.approval_status == "blocked":
             return
-        reason, ok = QInputDialog.getText(self, "退回 AI 报告", "退回原因（必填）：")
+        reason, ok = QInputDialog.getText(self, "退回报告", "退回原因（必填）：")
         reason = reason.strip()
         if not ok or not reason:
             return
@@ -883,7 +906,7 @@ class AIReportDialog(QDialog):
         if self.approval_status != "approved" or not self.result_text:
             self._set_status("导出前必须先通过人工审核。", "#C24545")
             return
-        path, _ = QFileDialog.getSaveFileName(self, "导出 AI 报告", "ai_report.md", "Markdown 文件 (*.md)")
+        path, _ = QFileDialog.getSaveFileName(self, "导出报告", "ai_report.md", "Markdown 文件 (*.md)")
         if not path:
             return
         Path(path).write_text(self.result_text, encoding="utf-8")
@@ -892,59 +915,39 @@ class AIReportDialog(QDialog):
     @Slot(str)
     def _on_failed(self, message: str):
         self._set_status(message, "#C24545")
-        self.agent_progress_label.setText("✕ Agent 编排已停止，请检查错误信息")
+        self.agent_progress_label.setText("报告生成已停止，请查看错误提示")
 
     @Slot()
     def _on_cancelled(self):
-        self._set_status("已取消本次 AI 报告生成。", "#7C8B9D")
-        self.agent_progress_label.setText("已取消 Agent 编排")
+        self._set_status("报告生成已取消。", "#7C8B9D")
+        self.agent_progress_label.setText("报告生成已取消")
 
     @Slot(dict)
     def _on_progress(self, event: dict):
         kind = event.get("kind")
-        agent = event.get("agent", "报告编排")
         completed = int(event.get("completed", 0) or 0)
         total = max(1, int(event.get("total", 1) or 1))
         if kind == "graph_started":
-            self.agent_progress_label.setText(f"正在启动主管 Agent · 共 {total} 个节点")
+            self.agent_progress_label.setText("正在准备报告…")
             self.progress_bar.setValue(0)
         elif kind == "wave_started":
-            wave = event.get("wave", "?")
-            agents = event.get("agents") or []
-            self.agent_progress_label.setText(
-                f"第 {wave} 波并行执行 · {len(agents)} 个节点 · {completed}/{total}"
-            )
+            self.agent_progress_label.setText("正在整理分析结果…")
         elif kind == "agent_started":
-            self.agent_progress_label.setText(f"● 正在执行：{agent} · {completed}/{total}")
+            self.agent_progress_label.setText("正在分析数据…")
         elif kind == "agent_retry":
-            attempt = event.get("attempt", 2)
-            self.agent_progress_label.setText(f"↻ {agent} 第 {attempt} 次重试 · {completed}/{total}")
+            self.agent_progress_label.setText("正在重试分析…")
         elif kind == "agent_finished":
-            status = event.get("status", "completed")
-            icon = {"completed": "✓", "degraded": "△", "skipped": "跳过"}.get(status, "✕")
-            self.agent_progress_label.setText(f"{icon} {agent} · {completed}/{total}")
+            self.agent_progress_label.setText("正在整理报告…")
         elif kind == "model_selected":
-            self._set_status(f"{agent} · {event['model']}", "#2B6EDE")
+            self._set_status("正在准备报告内容…", "#2B6EDE")
         elif kind == "prompt_built":
-            self._set_status(
-                f"{agent} · 输入 {int(event.get('prompt_chars', 0)):,} 字符",
-                "#2B6EDE",
-            )
+            self._set_status("正在准备分析内容…", "#2B6EDE")
         elif kind == "model_chunk":
-            chars = int(event.get("chars", 0) or 0)
-            self.agent_progress_label.setText(f"● {agent} 生成中 · 已接收 {chars:,} 字符")
+            self.agent_progress_label.setText("正在生成报告正文…")
         elif kind == "wave_finished":
-            elapsed_ms = float(event.get("elapsed_ms", 0) or 0)
-            wave = event.get("wave", "?")
-            self.agent_progress_label.setText(
-                f"✓ 第 {wave} 波完成 · {elapsed_ms / 1000:.2f} 秒 · {completed}/{total}"
-            )
+            self.agent_progress_label.setText("正在整理报告…")
         elif kind == "graph_finished":
-            elapsed_ms = float(event.get("elapsed_ms", 0) or 0)
-            self._set_status(
-                f"Agent 编排完成 · 总耗时 {elapsed_ms / 1000:.2f} 秒",
-                "#0B8B64",
-            )
+            self._set_status("报告草稿已生成，正在等待审核。", "#0B8B64")
         percent = min(100, int(completed * 100 / total))
         self.progress_bar.setValue(max(self.progress_bar.value(), percent))
 

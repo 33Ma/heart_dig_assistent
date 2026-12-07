@@ -1,20 +1,23 @@
-"""分类评估页：把三个二分类模型放到同一套折外概率上对比。
+"""分类评估页：在相同交叉验证折上比较四个二分类模型。
 
-The page is owned by :mod:`ui.sample_analysis` (fourth sub-tab).  It compares
-logistic regression, random forest and the MLP at one decision threshold, shows
+The page is owned by :mod:`ui.sample_analysis`. It compares
+logistic regression, random forest, the MLP and KNN at one decision threshold, shows
 the ROC/PR curves, the confusion matrices and the threshold trade-off, and lets
 the reader move the threshold without re-fitting anything.
 """
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from dataclasses import replace
+
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -28,6 +31,7 @@ MODEL_COLORS = {
     "logistic": "primary",
     "forest": "risk_high",
     "neural": "purple",
+    "knn": "teal",
 }
 
 
@@ -75,9 +79,10 @@ def _card(
     subtitle: str = "",
     *,
     extra: QWidget | None = None,
+    primary: bool = False,
 ) -> tuple[QFrame, QVBoxLayout]:
     card = QFrame()
-    card.setObjectName("sampleCard")
+    card.setObjectName("samplePrimary" if primary else "sampleCard")
     layout = QVBoxLayout(card)
     layout.setContentsMargins(18, 14, 18, 14)
     layout.setSpacing(8)
@@ -117,13 +122,13 @@ _COLUMNS = (
 
 
 class _ComparisonTable(QWidget):
-    """Three models by eight metrics at the current threshold."""
+    """Models by eight metrics at the current threshold."""
 
     def __init__(self, result: ClassificationEvaluation, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.result = result
         self.threshold = 0.5
-        self.setMinimumHeight(180)
+        self.setMinimumHeight(max(180, 24 + 40 * len(result.models)))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_threshold(self, threshold: float) -> None:
@@ -267,8 +272,8 @@ class _CurvePanel(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
 
         # legend
-        short = {"logistic": "Logistic", "forest": "随机森林", "neural": "MLP"}
-        step = min(142.0, width / 3.0)
+        short = {"logistic": "Logistic", "forest": "随机森林", "neural": "MLP", "knn": "KNN"}
+        step = min(142.0, width / len(self.result.models))
         x = 0.0
         for model in self.result.models:
             color = _model_color(model.key)
@@ -364,7 +369,7 @@ class _ConfusionPanel(QWidget):
         super().__init__(parent)
         self.result = result
         self.threshold = 0.5
-        self.setMinimumHeight(190)
+        self.setMinimumHeight(310 if len(result.models) >= 4 else 190)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_threshold(self, threshold: float) -> None:
@@ -378,15 +383,19 @@ class _ConfusionPanel(QWidget):
         count = len(self.result.models)
         if count == 0:
             return
-        column_width = width / count
+        columns = 2 if count >= 4 else count
+        rows = (count + columns - 1) // columns
+        column_width = width / columns
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         cell_height = 40.0
         content_height = 16.0 + 12.0 + 2.0 * (cell_height + 4.0) + 4.0 + 28.0
-        painter.translate(0.0, max(0.0, (height - content_height) / 2.0))
+        slot_height = height / rows
 
         for index, model in enumerate(self.result.models):
-            left = column_width * index
+            painter.save()
+            painter.translate(0.0, (index // columns) * slot_height + max(0.0, (slot_height - content_height) / 2.0))
+            left = column_width * (index % columns)
             metrics = model.at(self.threshold)
             label_width = 34.0
             cell_width = (column_width - label_width - 16.0) / 2.0
@@ -474,6 +483,7 @@ class _ConfusionPanel(QWidget):
                 color=COLORS["text_muted"],
                 align=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignVCenter,
             )
+            painter.restore()
         painter.end()
 
 
@@ -613,10 +623,22 @@ class _ThresholdTradeoff(QWidget):
 # page
 # --------------------------------------------------------------------------- #
 class ClassificationEvaluationPage(QWidget):
-    """分类评估: three models, one threshold grid, one set of folds."""
+    """Shared evaluation view for a model comparison or one classifier."""
 
-    def __init__(self, result: ClassificationEvaluation, parent: QWidget | None = None) -> None:
+    knn_neighbors_requested = Signal(int)
+
+    def __init__(
+        self,
+        result: ClassificationEvaluation,
+        parent: QWidget | None = None,
+        *,
+        model_key: str | None = None,
+    ) -> None:
         super().__init__(parent)
+        self.model_key = model_key
+        self.knn_selector: QComboBox | None = None
+        if model_key is not None:
+            result = replace(result, models=(result.model(model_key),))
         self.result = result
         self.threshold = 0.50
         self.setMinimumSize(900, 740)
@@ -625,6 +647,22 @@ class ClassificationEvaluationPage(QWidget):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(12)
         root.addWidget(self._header(result))
+        self.knn_status = _label(size=10, color=COLORS["orange"])
+        self.knn_status.setWordWrap(True)
+        self.knn_status.hide()
+        root.addWidget(self.knn_status)
+        self.knn_progress = _busy_progress()
+        self.knn_progress.hide()
+        root.addWidget(self.knn_progress)
+        if model_key == "knn":
+            description = _label(
+                f"K={result.knn_neighbors}（可选 1–10），按欧氏距离加权投票；类别字段独热编码，连续字段标准化，缺失值在训练折内填补。"
+                "本页与分类评估共用 KNN 折外预测；阳性定义为 target > 0。",
+                size=10,
+                color=COLORS["text_secondary"],
+            )
+            description.setWordWrap(True)
+            root.addWidget(description)
         root.addWidget(self._compare_row(result))
         root.addWidget(self._lower_row(result))
         root.addStretch(1)
@@ -638,11 +676,12 @@ class ClassificationEvaluationPage(QWidget):
 
         titles = QVBoxLayout()
         titles.setSpacing(1)
-        titles.addWidget(_label("分类评估", size=15, bold=True))
+        title = "KNN 分类分析" if self.model_key == "knn" else "分类评估"
+        titles.addWidget(_label(title, size=15, bold=True))
         titles.addWidget(
             _label(
                 f"同一 {result.folds} 折分层交叉验证 · 折外概率 · "
-                f"{result.n} 例（阳性 {result.positive}）",
+                f"{result.n} 例（阳性 {result.positive}） · KNN K={result.knn_neighbors}",
                 size=9,
                 color=COLORS["text_secondary"],
             )
@@ -662,6 +701,20 @@ class ClassificationEvaluationPage(QWidget):
         )
         combo.currentIndexChanged.connect(lambda index: self._set_threshold(result.thresholds[index]))
         row.addWidget(combo, 0, Qt.AlignmentFlag.AlignVCenter)
+        if self.model_key == "knn":
+            row.addWidget(_label("K 值", size=9, color=COLORS["text_secondary"]))
+            self.knn_selector = QComboBox()
+            self.knn_selector.setObjectName("knnNeighbors")
+            self.knn_selector.setFixedSize(64, 30)
+            self.knn_selector.setStyleSheet(combo.styleSheet())
+            self.knn_selector.setToolTip("近邻数为 1–10；修改后重新计算 KNN 和算法比较")
+            for value in range(1, 11):
+                self.knn_selector.addItem(str(value), value)
+            self.knn_selector.setCurrentIndex(result.knn_neighbors - 1)
+            self.knn_selector.currentIndexChanged.connect(
+                lambda index: self.knn_neighbors_requested.emit(index + 1)
+            )
+            row.addWidget(self.knn_selector, 0, Qt.AlignmentFlag.AlignVCenter)
         return holder
 
     def _compare_row(self, result: ClassificationEvaluation) -> QWidget:
@@ -671,13 +724,20 @@ class ClassificationEvaluationPage(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(12)
 
-        table_card, table_body = _card("模型对比", "同一阈值下的判别指标；每列最优值高亮")
+        table_card, table_body = _card(
+            "分类指标" if self.model_key else "模型对比",
+            "当前阈值下的折外分类指标" if self.model_key else "同一阈值下的判别指标；每列最优值高亮",
+        )
         table_card.setMinimumWidth(520)
         self._table = _ComparisonTable(result)
         table_body.addWidget(self._table, 1)
         row.addWidget(table_card, 4)
 
-        curve_card, curve_body = _card("ROC 与 PR 曲线", "每条曲线都由同一份折外概率计算")
+        curve_card, curve_body = _card(
+            "ROC 与 PR 曲线",
+            "各模型均使用相同验证折的折外概率",
+            primary=True,
+        )
         curve_card.setMinimumWidth(360)
         curve_body.addWidget(_CurvePanel(result), 1)
         row.addWidget(curve_card, 3)
@@ -693,6 +753,7 @@ class ClassificationEvaluationPage(QWidget):
         matrix_card, matrix_body = _card(
             "混淆矩阵",
             "每个模型在当前阈值下的四格计数；绿=正确、红=错误",
+            primary=True,
         )
         matrix_card.setMinimumWidth(520)
         self._confusion = _ConfusionPanel(result)
@@ -730,6 +791,29 @@ class ClassificationEvaluationPage(QWidget):
         row.addWidget(tradeoff_card, 3)
         return holder
 
+    def set_knn_loading(self, neighbors: int) -> None:
+        if self.knn_selector is not None:
+            self.knn_selector.blockSignals(True)
+            self.knn_selector.setCurrentIndex(neighbors - 1)
+            self.knn_selector.blockSignals(False)
+            self.knn_selector.setEnabled(False)
+        self.knn_status.setText(
+            f"正在计算 K={neighbors}；当前显示上次 K={self.result.knn_neighbors} 的结果…"
+        )
+        self.knn_status.setStyleSheet(f"color: {COLORS['orange']}; background: transparent;")
+        self.knn_status.show()
+        self.knn_progress.show()
+
+    def set_knn_error(self, error: str) -> None:
+        if self.knn_selector is not None:
+            self.knn_selector.setEnabled(True)
+        self.knn_status.setText(
+            f"重新分析失败：{error}。当前显示上次 K={self.result.knn_neighbors} 的结果，可调整 K 值重试。"
+        )
+        self.knn_status.setStyleSheet(f"color: {COLORS['danger']}; background: transparent;")
+        self.knn_status.show()
+        self.knn_progress.hide()
+
     def _set_threshold(self, threshold: float) -> None:
         self.threshold = threshold
         self._table.set_threshold(threshold)
@@ -738,3 +822,13 @@ class ClassificationEvaluationPage(QWidget):
 
 
 __all__ = ["ClassificationEvaluationPage"]
+
+
+def _busy_progress() -> QProgressBar:
+    bar = QProgressBar()
+    bar.setObjectName("sampleBusy")
+    bar.setRange(0, 0)
+    bar.setTextVisible(False)
+    bar.setFixedHeight(6)
+    bar.setMinimumWidth(260)
+    return bar

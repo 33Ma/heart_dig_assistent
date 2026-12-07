@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
@@ -19,7 +20,7 @@ from .providers import ProviderConfig, chat_endpoint
 from .reasoning import apply_reasoning
 from .report_settings import env_api_key
 from .knowledge_base import ChineseKnowledgeBase, get_shared_knowledge_base
-from .report_guard import finalize_report
+from .report_guard import finalize_report, repetition_start
 from .review_agents import (
     citation_safety_review,
     has_statistical_sections,
@@ -30,7 +31,7 @@ from .review_agents import (
 from .security_settings import load_security_settings
 from .structured import StructuredModelClient, StructuredOutputCancelled
 from .tools import ToolRegistry
-from .task_queue import DistributedTaskQueue, get_shared_task_queue
+from .task_queue import DistributedTaskQueue, QueueOwnershipError, get_shared_task_queue
 from .entities import expand_query
 from .orchestrator import (
     GraphNode,
@@ -129,6 +130,7 @@ class AIReportService:
         knowledge_context_override: str | None = None,
         compact_level: int = 0,
     ) -> str:
+        record = self._focus_record(record, instruction)
         compact_level = max(0, min(2, int(compact_level)))
         list_limit = (20, 8, 4)[compact_level]
         text_limit = (1600, 800, 400)[compact_level]
@@ -156,6 +158,19 @@ class AIReportService:
             "包含神经网络分析时说明 BP 网络的判别力、校准表现与置换重要性；"
             "包含特征洞察时解释特征贡献、方向与共线性。不要虚构诊疗结论。"
         )
+        if record.kind_label == "无监督分群":
+            extra += (
+                "\n本次仅回答聚类效果，标题使用‘聚类效果分析’。先给出质量判断，再比较各算法的簇数、"
+                "轮廓系数、CH（越高越好）和 DB（越低越好）、簇规模与画像，最后说明局限和改进。"
+                "轮廓系数接近 0 表示分离较弱；单点簇需定位到具体算法，不得泛化到所有方法。"
+                "ARI 是聚类与阳性标签的一致性，不能当作分类准确率；PCA 二维图不能单独证明分群质量。"
+                "用一张表逐项列出所选方案的指标（包括 ARI）和簇规模，再用数值表展示各簇特征均值。"
+                "比较高低时必须同时引用双方的数值，不得凭阳性率推断特征方向；"
+                "没有临床阈值不能断言某特征值异常，单点簇也不能证明算法普遍不适用。"
+                "PCA 二维解释度低只说明二维投影保留的信息有限，不能据此判断特征相关性强。"
+                "缺失指标明确写未提供，不得估算或编造。没有聚类结果时说明无法评价。"
+                "不要展开回归、分类、神经网络或特征重要性，不要重复句子或列表项。"
+            )
         format_instruction = (
             "\n\n输出格式要求：只输出 Markdown 正文，不要包裹 ```markdown 代码围栏。"
             "使用清晰的标题层级（#、##）、列表、表格和加粗强调来组织内容；"
@@ -186,6 +201,76 @@ class AIReportService:
             "\n\n以下是结构化分析结果（当前实验的唯一数据来源）：\n"
             f"{json.dumps(payload, ensure_ascii=False, indent=2)}"
         )
+
+    @staticmethod
+    def _focus_record(record, instruction: str):
+        """Keep a clustering question from inheriting the entire dashboard."""
+        question = instruction.strip()
+        if not re.search(r"聚类|分群|cluster|k-?means", question, re.IGNORECASE):
+            return record
+        if re.search(r"回归|分类|森林|神经网络|特征(?:洞察|重要性|贡献)|风险分[层档]|(?:全部|所有|整体)(?:模型|结果|分析|报告)", question):
+            return record
+        if not isinstance(record.parameters, Mapping):
+            return record
+        return SimpleNamespace(
+            title="聚类效果分析", kind_label="无监督分群",
+            dataset_name=record.dataset_name, created_at=record.created_at,
+            trajectory_count=record.trajectory_count, group_count=record.group_count,
+            metrics=(),
+            highlights=tuple(h for h in record.highlights if re.search(r"聚类|分群", h.title)),
+            parameters={key: value for key, value in record.parameters.items() if key == "无监督分群"},
+        )
+
+    @staticmethod
+    def _clustering_summary(record) -> str:
+        """Render computed results when model prose fails quality review."""
+        clusters = record.parameters.get("无监督分群")
+        if not isinstance(clusters, list) or not clusters:
+            return ""
+        for item in clusters:
+            if not isinstance(item, Mapping) or not all(
+                key in item for key in ("算法", "选定簇数", "轮廓系数", "各簇")
+            ):
+                return ""
+            if not item["各簇"] or any(
+                not isinstance(group, Mapping) or "例数" not in group
+                for group in item["各簇"]
+            ):
+                return ""
+
+        def table(rows, columns):
+            def cell(value):
+                return str(value if value is not None else "未提供").replace("|", r"\|").replace("\n", " ")
+            return [
+                "| " + " | ".join(columns) + " |",
+                "| " + " | ".join("---" for _ in columns) + " |",
+                *("| " + " | ".join(cell(row.get(key)) for key in columns) + " |" for row in rows),
+            ]
+
+        lines = ["# 聚类效果分析", "", f"数据集：{record.dataset_name}；样本量：{record.trajectory_count}。",
+                 "", "## 所选方案对比", ""]
+        lines.extend(table(clusters, ("算法", "选定簇数", "轮廓系数", "CH指数", "DB指数", "ARI（与阳性标签）")))
+        for item in clusters:
+            groups = item["各簇"]
+            lines.extend(("", f"## {item['算法']}", ""))
+            columns = tuple(key for key in (
+                "簇", "例数", "占比（%）", "阳性率", "年龄", "最大心率", "ST 压低", "主要血管数", "静息血压"
+            ) if any(key in group for group in groups))
+            lines.extend(table(groups, columns))
+            sizes = "、".join(str(group["例数"]) for group in groups)
+            if any(group["例数"] == 1 for group in groups):
+                lines.extend(("", f"各簇例数为 {sizes}，存在单点簇。即使轮廓系数较高，也不能忽略簇规模失衡；不宜直接据此分型。"))
+            else:
+                lines.extend(("", f"各簇例数为 {sizes}，未发现单点簇。是否形成稳定分群仍需结合内部指标与重采样验证。"))
+            if item.get("候选簇评估"):
+                lines.extend(("", "候选簇数的实际评估：", ""))
+                lines.extend(table(item["候选簇评估"], ("簇数", "轮廓系数", "CH指数", "DB指数")))
+        lines.extend(("", "## 指标解释与后续建议", "",
+                      "- 轮廓系数越接近 1 表示分离越清晰，接近 0 表示簇间重叠；CH 越高、DB 越低通常越好，须结合簇规模比较。",
+                      "- ARI 衡量聚类与阳性标签的一致性，不是分类准确率；簇间阳性率差异不能直接证明存在自然疾病分型。",
+                      "- PCA 二维图只展示部分信息，不能单独证明分群质量或特征相关性。",
+                      "- 建议重复采样检查稳定性，比较不同连接方式、距离度量和候选簇数；单点簇应先检查原始样本及异常值。"))
+        return "\n".join(lines)
 
     def _get_knowledge_base(self) -> ChineseKnowledgeBase:
         if self.knowledge_base is None:
@@ -252,6 +337,8 @@ class AIReportService:
 
     @classmethod
     def _build_retrieval_query(cls, record, instruction: str) -> str:
+        if record.kind_label == "无监督分群":
+            return expand_query("聚类效果 分群 轮廓系数 CH DB ARI 单点簇 KMeans 层次聚类 " + instruction)
         parts = [record.title, record.kind_label, instruction]
         for metric in record.metrics:
             parts.extend((metric.label, metric.value, metric.note))
@@ -479,6 +566,8 @@ class AIReportService:
                 headers["Authorization"] = f"Bearer {key}"
             url = chat_endpoint(provider.base_url, "openai")
         apply_reasoning(payload, provider, model)
+        if self._is_local_provider(provider):
+            payload.update(repeat_penalty=1.1, repeat_last_n=256)
         request = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=self.connect_timeout) as response:
@@ -503,6 +592,7 @@ class AIReportService:
             data = json.loads(body.decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise AIReportError("API 返回内容不是有效 JSON。") from exc
+        self._check_finish_reason(data, state, agent)
         return self._normalize_markdown(self._extract_text(data, provider.protocol))
 
     @classmethod
@@ -529,6 +619,7 @@ class AIReportService:
         cancel_requested=None,
         progress_callback=None,
     ):
+        record = self._focus_record(record, instruction)
         state = ReportState(
             record=record,
             instruction=instruction,
@@ -752,6 +843,9 @@ class AIReportService:
                 current.knowledge_context,
                 safety_mode=safety_mode,
                 safety_strength=safety_strength,
+                expected_topic="聚类" if current.record.kind_label == "无监督分群" else "",
+                generation_issues=tuple(current.metadata.get("generation_issues", {}).get(name, ())),
+                clustering_results=current.record.parameters.get("无监督分群"),
             )
 
         def finalize(current):
@@ -763,10 +857,18 @@ class AIReportService:
                 name, review = rewrite, revised_review
             if current.results[rewrite].status == "degraded":
                 notes.append("自动修订请求失败，已保留初稿的审查结果。")
+            text = current.get_artifact(name)
+            if review.quality_issues:
+                fallback = self._clustering_summary(current.record) if current.record.kind_label == "无监督分群" else ""
+                if not fallback:
+                    raise AIReportError("报告质量检查未通过：" + "；".join(review.quality_issues) + " 请重新生成或切换模型后重试。")
+                text = fallback
+                notes.append("模型解释未通过生成质量审查，已使用当前计算结果生成结构化摘要；未采用模型中的错误或重复内容。")
+                review = review_draft(text, current.knowledge_context, safety_mode=safety_mode, safety_strength=safety_strength)
             if any(review.severity):
                 notes.append("最终稿仍有引用或安全审查问题，需要人工复核。")
             current.report_text = finalize_report(
-                current.get_artifact(name),
+                text,
                 current.knowledge_context,
                 audit_notes=notes,
                 risk_categories=review.risk_categories,
@@ -1043,7 +1145,7 @@ class AIReportService:
 
         queue = self.task_queue or get_shared_task_queue()
         owner = worker_id or f"report-worker-{os.getpid()}-{uuid4().hex}"
-        task = queue.claim(owner, lease_s=lease_s)
+        task = queue.claim(owner, lease_s=lease_s, max_attempts=max_attempts)
         if task is None:
             return None
         try:
@@ -1053,26 +1155,33 @@ class AIReportService:
             provider = self._deserialize_provider(payload["provider"])
             resolver = api_key_resolver or self.api_key_from_env
             api_key = resolver(provider.name)
-            report = self.generate(
-                self._deserialize_record(payload["record"]),
-                provider,
-                api_key,
-                payload.get("model"),
-                payload.get("instruction", ""),
-                cancel_requested=cancel_requested,
-                progress_callback=progress_callback,
-                safety_mode=payload.get("safety_mode"),
-                safety_strength=payload.get("safety_strength"),
-                task_id=task.id,
-            )
-            queue.ack(
-                task.id,
-                owner,
-                result={"report": report, "provider": provider.name},
-            )
+            with queue.keep_lease(task.id, owner, lease_s=lease_s) as check_lease:
+                def cancelled() -> bool:
+                    check_lease()
+                    return bool(cancel_requested and cancel_requested())
+
+                report = self.generate(
+                    self._deserialize_record(payload["record"]),
+                    provider,
+                    api_key,
+                    payload.get("model"),
+                    payload.get("instruction", ""),
+                    cancel_requested=cancelled,
+                    progress_callback=progress_callback,
+                    safety_mode=payload.get("safety_mode"),
+                    safety_strength=payload.get("safety_strength"),
+                    task_id=task.id,
+                )
+                check_lease()
+                queue.ack(task.id, owner, result={"report": report, "provider": provider.name})
             return report
+        except QueueOwnershipError as exc:
+            raise AIReportError(f"队列报告任务租约失效：{exc}") from exc
         except Exception as exc:  # noqa: BLE001 - queue boundary records failures
-            queue.fail(task.id, owner, str(exc), max_attempts=max_attempts)
+            try:
+                queue.fail(task.id, owner, str(exc))
+            except QueueOwnershipError as lease_error:
+                raise AIReportError(f"队列报告任务租约失效：{lease_error}；原错误：{exc}") from exc
             if isinstance(exc, AIReportError):
                 raise
             raise AIReportError(f"队列报告任务执行失败：{exc}") from exc
@@ -1099,6 +1208,16 @@ class AIReportService:
             socket.settimeout(timeout)
         except OSError:
             return
+
+    @staticmethod
+    def _check_finish_reason(data: dict, state: ReportState, agent: str | None) -> None:
+        choices = data.get("choices") or []
+        reason = choices[0].get("finish_reason") if choices else None
+        stop_reason = data.get("stop_reason") or (data.get("delta") or {}).get("stop_reason")
+        if reason == "length" or stop_reason == "max_tokens":
+            state.metadata.setdefault("generation_issues", {}).setdefault(agent, []).append(
+                "报告达到输出长度上限而被截断。请缩短内容，完整回答用户问题。"
+            )
 
     @staticmethod
     def _read_response(
@@ -1128,9 +1247,11 @@ class AIReportService:
         reasoning_parts: list[str] = []
         error_messages: list[str] = []
         received_chars = 0
+        next_repeat_check = 128
+        repeated = False
 
         def consume_line(line: bytes) -> None:
-            nonlocal received_chars
+            nonlocal received_chars, next_repeat_check, repeated
             line = line.lstrip(b"\xef\xbb\xbf")
             if not line.startswith(b"data:"):
                 return
@@ -1151,6 +1272,7 @@ class AIReportService:
                     str(event.get("message") or event.get("detail") or event)
                 )
                 return
+            AIReportService._check_finish_reason(event, state, agent)
             reasoning = AIReportService._stream_reasoning_fragment(event, protocol)
             if reasoning:
                 reasoning_parts.append(reasoning)
@@ -1159,6 +1281,9 @@ class AIReportService:
                 return
             parts.append(fragment)
             received_chars += len(fragment)
+            if received_chars >= next_repeat_check:
+                repeated = repetition_start("".join(parts)[-4096:]) is not None
+                next_repeat_check = received_chars + 128
             state.report_progress(
                 kind="model_chunk",
                 agent=agent,
@@ -1175,13 +1300,17 @@ class AIReportService:
                 line, _, remainder = buffer.partition(b"\n")
                 buffer = bytearray(remainder)
                 consume_line(line.rstrip(b"\r"))
+                if repeated:
+                    break
+            if repeated:
+                break
         if buffer:
             consume_line(bytes(buffer).rstrip(b"\r"))
         text = "".join(parts).strip()
+        if error_messages:
+            detail = "；".join(dict.fromkeys(error_messages))[:500]
+            raise AIReportError(f"云端 API 流式响应错误：{detail}")
         if not text:
-            if error_messages:
-                detail = "；".join(dict.fromkeys(error_messages))[:500]
-                raise AIReportError(f"云端 API 流式响应错误：{detail}")
             if reasoning_parts:
                 raise AIReportError(
                     "云端模型只返回了推理过程，没有最终报告文本；"

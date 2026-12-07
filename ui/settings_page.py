@@ -1,12 +1,14 @@
 """System settings page (系统设置).
 
-The layout follows the Pixso *CardioScope · 系统设置* screen: a 报告配置 header
-above a wide provider card and a narrow column with 界面外观 and 报告安全. The
+The layout follows the Pixso *CardioScope · 系统设置* screen: a 报告服务 header
+above a wide service panel and a narrow column with 界面外观 and 报告审核. The
 page owns the provider form, probes the endpoint on a worker thread and feeds
 the saved configuration to the AI report dialog.
 """
 
 from __future__ import annotations
+
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QObject, QSize, Qt, QThreadPool, QTimer, QRunnable, Signal, Slot
 from PySide6.QtWidgets import (
@@ -29,6 +31,7 @@ from ai.reasoning import LEVEL_LABELS, LEVELS, reasoning_support
 from ai.report_settings import (
     PROTOCOL_LABELS,
     ReportProviderSettings,
+    env_api_key,
     env_key_name,
     load_report_settings,
     resolve_api_key,
@@ -87,9 +90,28 @@ def _icon_tile(kind: str, size: int = 44) -> QFrame:
     return tile
 
 
+def _validate_endpoint(value: str) -> str:
+    """Return a user-facing error when an API address cannot be requested."""
+
+    endpoint = (value or "").strip()
+    if not endpoint:
+        return "请先填写服务地址。"
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in endpoint):
+        return "服务地址不能包含空格或控制字符。"
+    try:
+        parsed = urlsplit(endpoint)
+        # Accessing ``port`` validates malformed ports and bracketed hosts.
+        _ = parsed.port
+    except ValueError:
+        return "服务地址格式无效，请填写 http:// 或 https:// 地址。"
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        return "服务地址格式无效，请填写 http:// 或 https:// 地址。"
+    return ""
+
+
 class _ProbeSignals(QObject):
-    finished = Signal(str, object)
-    failed = Signal(str, str)
+    finished = Signal(str, object, object)
+    failed = Signal(str, str, object)
 
 
 class _ProbeTask(QRunnable):
@@ -101,6 +123,7 @@ class _ProbeTask(QRunnable):
         config: ProviderConfig,
         api_key: str,
         model: str,
+        snapshot: tuple,
         signals: _ProbeSignals,
     ) -> None:
         super().__init__()
@@ -108,6 +131,7 @@ class _ProbeTask(QRunnable):
         self.config = config
         self.api_key = api_key
         self.model = model
+        self.snapshot = snapshot
         self.signals = signals
         self.setAutoDelete(True)
 
@@ -119,9 +143,14 @@ class _ProbeTask(QRunnable):
             else:
                 result = test_connection(self.config, self.api_key, self.model)
         except Exception as error:  # noqa: BLE001 - surfaced in the page status line
-            _emit_safely(self.signals.failed, self.action, str(error) or type(error).__name__)
+            _emit_safely(
+                self.signals.failed,
+                self.action,
+                str(error) or type(error).__name__,
+                self.snapshot,
+            )
             return
-        _emit_safely(self.signals.finished, self.action, result)
+        _emit_safely(self.signals.finished, self.action, result, self.snapshot)
 
 
 def _emit_safely(signal, *args) -> None:
@@ -143,7 +172,9 @@ class SystemSettingsPage(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self._loading = True
         self._dirty = False
+        self._key_cleared = False
         self._probe_action = ""
+        self._probe_snapshot: tuple | None = None
         self._probe_signals: _ProbeSignals | None = None
         self._security_timer = QTimer(self)
         self._security_timer.setSingleShot(True)
@@ -176,7 +207,7 @@ class SystemSettingsPage(QWidget):
         layout = QVBoxLayout(holder)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(10)
-        layout.addWidget(_label("报告配置", size=13, color=COLORS["text"], bold=True))
+        layout.addWidget(_label("报告服务", size=13, color=COLORS["text"], bold=True))
         line = QFrame()
         line.setObjectName("settingsDivider")
         line.setFixedHeight(1)
@@ -185,7 +216,7 @@ class SystemSettingsPage(QWidget):
 
     def _provider_card(self) -> QFrame:
         card = QFrame()
-        card.setObjectName("settingsCard")
+        card.setObjectName("settingsPrimary")
         card.setMinimumHeight(680)
         card.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         layout = QVBoxLayout(card)
@@ -194,13 +225,13 @@ class SystemSettingsPage(QWidget):
 
         head = QHBoxLayout()
         head.setSpacing(12)
-        head.addWidget(_icon_tile("sparkles", 44), 0, Qt.AlignmentFlag.AlignTop)
+        head.addWidget(_icon_tile("settings", 44), 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
         titles.setSpacing(3)
-        titles.addWidget(_label("报告模型", size=14, color=COLORS["text"], bold=True))
+        titles.addWidget(_label("报告服务", size=14, color=COLORS["text"], bold=True))
         titles.addWidget(
             _label(
-                "管理 AI 分析报告使用的供应商和连接参数。",
+                "管理报告服务和连接参数。",
                 size=10,
                 color=COLORS["text_muted"],
             )
@@ -227,14 +258,14 @@ class SystemSettingsPage(QWidget):
         self.provider_combo.setObjectName("settingsInput")
         self.provider_combo.setFixedHeight(36)
         self.provider_combo.addItems(list(PROVIDER_PRESETS))
-        supplier_row.addWidget(_field("供应商", self.provider_combo), 1)
+        supplier_row.addWidget(_field("报告服务", self.provider_combo), 1)
 
         self.protocol_combo = QComboBox()
         self.protocol_combo.setObjectName("settingsInput")
         self.protocol_combo.setFixedHeight(36)
         for value, label in PROTOCOL_LABELS.items():
             self.protocol_combo.addItem(label, value)
-        supplier_row.addWidget(_field("API 协议", self.protocol_combo), 1)
+        supplier_row.addWidget(_field("连接方式", self.protocol_combo), 1)
         layout.addLayout(supplier_row)
 
         model_row = QHBoxLayout()
@@ -245,7 +276,7 @@ class SystemSettingsPage(QWidget):
         self.model_combo.setEditable(True)
         self.model_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         model_row.addWidget(self.model_combo, 1)
-        self.fetch_button = QPushButton("获取模型")
+        self.fetch_button = QPushButton("读取模型")
         self.fetch_button.setObjectName("settingsSecondary")
         self.fetch_button.setFixedSize(88, 36)
         self.fetch_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -256,7 +287,7 @@ class SystemSettingsPage(QWidget):
         self.reasoning_combo.setObjectName("settingsInput")
         self.reasoning_combo.setFixedHeight(36)
         self.reasoning_combo.addItem(LEVEL_LABELS["auto"], "auto")
-        reasoning_field = _field("推理档位", self.reasoning_combo)
+        reasoning_field = _field("回答深度", self.reasoning_combo)
         self.reasoning_helper = reasoning_field.helper
         layout.addWidget(reasoning_field)
 
@@ -266,7 +297,7 @@ class SystemSettingsPage(QWidget):
         self.endpoint_edit.setPlaceholderText("https://api.openai.com/v1")
         layout.addWidget(
             _field(
-                "API 地址",
+                "服务地址",
                 self.endpoint_edit,
                 "支持基础地址或以 /chat/completions 结尾的完整地址。",
             )
@@ -282,7 +313,7 @@ class SystemSettingsPage(QWidget):
         )
         self._eye_action.setToolTip("显示或隐藏密钥")
         self._eye_action.triggered.connect(self._toggle_key_visibility)
-        key_field = _field("API Key", self.key_edit)
+        key_field = _field("访问密钥", self.key_edit)
         self.key_helper = key_field.helper  # type: ignore[attr-defined]
         layout.addWidget(key_field)
 
@@ -315,7 +346,7 @@ class SystemSettingsPage(QWidget):
         footer = QHBoxLayout()
         footer.setSpacing(10)
         self.footer_note = _label(
-            "保存后，AI 分析报告将使用此供应商。",
+            "保存后，报告会使用该服务。",
             size=10,
             color=COLORS["text_muted"],
         )
@@ -407,9 +438,9 @@ class SystemSettingsPage(QWidget):
         head.addWidget(_icon_tile("shield", 42), 0, Qt.AlignmentFlag.AlignTop)
         titles = QVBoxLayout()
         titles.setSpacing(3)
-        titles.addWidget(_label("报告安全", size=13, color=COLORS["text"], bold=True))
+        titles.addWidget(_label("报告审核", size=13, color=COLORS["text"], bold=True))
         titles.addWidget(
-            _label("设定 AI 报告的高风险处理方式。", size=10, color=COLORS["text_muted"])
+            _label("设定高风险报告的处理方式。", size=10, color=COLORS["text_muted"])
         )
         head.addLayout(titles, 1)
         layout.addLayout(head)
@@ -419,7 +450,7 @@ class SystemSettingsPage(QWidget):
         self.security_combo.setObjectName("settingsInput")
         self.security_combo.setFixedHeight(34)
         self.security_combo.addItem("标记并转人工复核", "human_review")
-        self.security_combo.addItem("硬阻断高风险报告", "hard_block")
+        self.security_combo.addItem("拦截高风险报告", "hard_block")
         mode = str(security["mode"])
         index = self.security_combo.findData(mode)
         self.security_combo.setCurrentIndex(index if index >= 0 else 0)
@@ -428,7 +459,7 @@ class SystemSettingsPage(QWidget):
         strength_row = QHBoxLayout()
         strength_row.setSpacing(8)
         strength_row.addWidget(
-            _label("安全对齐强度", size=10, color=COLORS["text_secondary"], bold=True)
+            _label("拦截敏感度", size=10, color=COLORS["text_secondary"], bold=True)
         )
         strength_row.addStretch(1)
         self.strength_value = _label("", size=11, color=COLORS["primary"], bold=True)
@@ -444,7 +475,7 @@ class SystemSettingsPage(QWidget):
         self.strength_value.setText(str(self.strength_slider.value()))
 
         self.security_helper = _label(
-            "选择阻断策略时，强度达到 50 才会阻断高风险报告，修改即时保存。",
+            "选择拦截策略时，敏感度达到 50 才会拦截高风险报告，修改即时保存。",
             size=9,
             color=COLORS["text_muted"],
         )
@@ -506,7 +537,8 @@ class SystemSettingsPage(QWidget):
         self.protocol_combo.setCurrentIndex(protocol_index if protocol_index >= 0 else 0)
         self.endpoint_edit.setText(base_url or config.base_url)
         self._populate_models(config, selected=model)
-        self.key_edit.setText(api_key or session_api_key(name))
+        self._key_cleared = not (api_key or "").strip()
+        self.key_edit.setText(api_key or "")
         self._update_provider_hints(name)
         self._refresh_reasoning_options(reasoning_effort)
 
@@ -517,6 +549,7 @@ class SystemSettingsPage(QWidget):
         self.model_combo.currentTextChanged.connect(self._on_field_changed)
         self.reasoning_combo.currentIndexChanged.connect(self._on_field_changed)
         self.key_edit.textEdited.connect(self._on_field_changed)
+        self.key_edit.textChanged.connect(self._on_key_text_changed)
 
         self.fetch_button.clicked.connect(self._fetch_models)
         self.test_button.clicked.connect(self._test_connection)
@@ -543,9 +576,10 @@ class SystemSettingsPage(QWidget):
         self.protocol_combo.setCurrentIndex(protocol_index if protocol_index >= 0 else 0)
         self.endpoint_edit.setText(config.base_url)
         self._populate_models(config)
+        self._key_cleared = False
         self.key_edit.setText(session_api_key(name))
         self._update_provider_hints(name)
-        self._refresh_reasoning_options("auto")
+        self._refresh_reasoning_options(config.reasoning_effort)
         self._loading = previous
         self._on_field_changed()
 
@@ -565,6 +599,8 @@ class SystemSettingsPage(QWidget):
                 index = self.model_combo.count() - 1
             self.model_combo.setCurrentIndex(index)
         else:
+            # 空值表示自动选择，必须保留这个状态；报告服务会按报告类型
+            # 在默认模型和统计分析模型之间选择，不能在界面加载时改写为固定模型。
             self.model_combo.setCurrentIndex(0)
         self.model_combo.blockSignals(False)
 
@@ -576,7 +612,7 @@ class SystemSettingsPage(QWidget):
             placeholder = "可选：本地服务访问密钥"
         else:
             helper = f"手工密钥仅在本次会话有效；也可读取 {env_name}。"
-            placeholder = f"输入 API Key（也可读取 {env_name}）"
+            placeholder = f"输入访问密钥（也可读取 {env_name}）"
         self.key_helper.setText(helper)
         self.key_helper.setVisible(True)
         self.key_edit.setPlaceholderText(placeholder)
@@ -626,7 +662,7 @@ class SystemSettingsPage(QWidget):
                 f"color: {COLORS['orange']}; background: transparent;"
             )
         else:
-            self.footer_note.setText("保存后，AI 分析报告将使用此供应商。")
+            self.footer_note.setText("保存后，报告会使用该服务。")
             self.footer_note.setStyleSheet(
                 f"color: {COLORS['text_muted']}; background: transparent;"
             )
@@ -634,11 +670,23 @@ class SystemSettingsPage(QWidget):
     def _refresh_current(self, settings: ReportProviderSettings | None = None) -> None:
         settings = settings or load_report_settings()
         self.current_label.setText(f"当前用于报告 · {settings.display_name}")
+        preset = PROVIDER_PRESETS.get(settings.provider)
+        if settings.model:
+            model_label = settings.model
+        elif preset is None or not preset.default_model:
+            model_label = "自动选择"
+        elif preset.analysis_model and preset.analysis_model != preset.default_model:
+            model_label = (
+                f"自动选择（基础：{preset.default_model}；"
+                f"统计分析：{preset.analysis_model}）"
+            )
+        else:
+            model_label = f"自动选择（{preset.default_model}）"
         self.status_chip.setToolTip(
-            f"供应商：{settings.provider}\n"
-            f"API 地址：{settings.base_url or '未填写'}\n"
-            f"模型：{settings.model or '自动选择'}\n"
-            f"推理档位：{LEVEL_LABELS.get(settings.reasoning_effort, '模型默认')}"
+            f"报告服务：{settings.provider}\n"
+            f"服务地址：{settings.base_url or '未填写'}\n"
+            f"模型：{model_label}\n"
+            f"回答深度：{LEVEL_LABELS.get(settings.reasoning_effort, '服务默认')}"
         )
 
     def _selected_model(self) -> str:
@@ -669,8 +717,33 @@ class SystemSettingsPage(QWidget):
             reasoning_effort=str(self.reasoning_combo.currentData() or "auto"),
         )
 
+    @staticmethod
+    def _probe_fingerprint(config: ProviderConfig, api_key: str, model: str) -> tuple:
+        """Identify the exact form values used by an asynchronous probe."""
+
+        return (
+            config.name,
+            config.protocol,
+            config.base_url.strip(),
+            config.default_model,
+            config.reasoning_effort,
+            model.strip(),
+            (api_key or "").strip(),
+        )
+
+    def _current_probe_fingerprint(self) -> tuple:
+        config = self._current_config()
+        return self._probe_fingerprint(config, self._api_key(), self._selected_model())
+
     def _api_key(self) -> str:
+        if self._key_cleared and not self.key_edit.text().strip():
+            return env_api_key(self.provider_combo.currentText())
         return resolve_api_key(self.provider_combo.currentText(), self.key_edit.text())
+
+    def _on_key_text_changed(self, text: str) -> None:
+        if self._loading:
+            return
+        self._key_cleared = not text.strip()
 
     def _toggle_key_visibility(self, *_args) -> None:
         hidden = self.key_edit.echoMode() == QLineEdit.EchoMode.Password
@@ -696,18 +769,22 @@ class SystemSettingsPage(QWidget):
         if self._probe_action:
             return
         config = self._current_config()
-        if not config.base_url:
-            self._show_feedback("请先填写 API 地址。", error=True)
+        endpoint_error = _validate_endpoint(config.base_url)
+        if endpoint_error:
+            self._show_feedback(endpoint_error, error=True)
             return
         api_key = self._api_key()
         if config.requires_api_key and not api_key:
-            self._show_feedback("请先填写 API Key，或在环境变量中配置对应密钥。", error=True)
+            self._show_feedback("请先填写访问密钥，或在环境变量中配置对应密钥。", error=True)
             return
 
+        model = self._selected_model()
+        snapshot = self._probe_fingerprint(config, api_key, model)
         self._probe_action = action
+        self._probe_snapshot = snapshot
         self._set_probe_running(True)
         self._show_feedback(
-            "正在获取模型列表…" if action == "models" else "正在发送测试消息…",
+            "正在读取模型列表…" if action == "models" else "正在发送测试消息…",
             error=False,
         )
         signals = _ProbeSignals(self)
@@ -715,7 +792,7 @@ class SystemSettingsPage(QWidget):
         signals.failed.connect(self._probe_failed)
         self._probe_signals = signals
         QThreadPool.globalInstance().start(
-            _ProbeTask(action, config, api_key, self._selected_model(), signals)
+            _ProbeTask(action, config, api_key, model, snapshot, signals)
         )
 
     def _set_probe_running(self, running: bool) -> None:
@@ -723,16 +800,24 @@ class SystemSettingsPage(QWidget):
         self.test_button.setEnabled(not running)
         self.save_button.setEnabled(not running)
         self.fetch_button.setText(
-            "获取中…" if running and self._probe_action == "models" else "获取模型"
+            "读取中…" if running and self._probe_action == "models" else "读取模型"
         )
         self.test_button.setText(
             "测试中…" if running and self._probe_action == "test" else "测试连接"
         )
 
-    @Slot(str, object)
-    def _probe_finished(self, action: str, result) -> None:
+    @Slot(str, object, object)
+    def _probe_finished(self, action: str, result, snapshot=None) -> None:
+        current = snapshot is None or (
+            snapshot == self._probe_snapshot
+            and snapshot == self._current_probe_fingerprint()
+        )
         self._probe_action = ""
+        self._probe_snapshot = None
         self._set_probe_running(False)
+        if not current:
+            self._show_feedback("配置已修改，已丢弃旧探测结果，请重新执行。", error=True)
+            return
         if action == "models":
             models = tuple(result or ())
             self._merge_models(models)
@@ -750,10 +835,18 @@ class SystemSettingsPage(QWidget):
         else:
             self._show_feedback("连接成功。", error=False)
 
-    @Slot(str, str)
-    def _probe_failed(self, _action: str, error: str) -> None:
+    @Slot(str, str, object)
+    def _probe_failed(self, _action: str, error: str, snapshot=None) -> None:
+        current = snapshot is None or (
+            snapshot == self._probe_snapshot
+            and snapshot == self._current_probe_fingerprint()
+        )
         self._probe_action = ""
+        self._probe_snapshot = None
         self._set_probe_running(False)
+        if not current:
+            self._show_feedback("配置已修改，已丢弃旧探测结果，请重新执行。", error=True)
+            return
         self._show_feedback(f"连接失败：{error}", error=True)
 
     def _merge_models(self, models: tuple[str, ...]) -> None:
@@ -788,14 +881,26 @@ class SystemSettingsPage(QWidget):
     def _save(self) -> None:
         name = self.provider_combo.currentText()
         base_url = self.endpoint_edit.text().strip()
-        if not base_url:
-            self._show_feedback("请先填写 API 地址。", error=True)
+        endpoint_error = _validate_endpoint(base_url)
+        if endpoint_error:
+            self._show_feedback(endpoint_error, error=True)
+            return
+        config = self._current_config()
+        selected_model = self._selected_model()
+        if not config.report_model(selected_model or None, advanced=True).strip():
+            self._show_feedback("请先填写模型名称。", error=True)
+            return
+        if config.requires_api_key and not self._api_key():
+            self._show_feedback(
+                f"请先填写访问密钥，或在环境变量中配置 {env_key_name(name)}。",
+                error=True,
+            )
             return
         settings = ReportProviderSettings(
             provider=name,
             protocol=str(self.protocol_combo.currentData() or "openai"),
             base_url=base_url,
-            model=self._selected_model(),
+            model=selected_model,
             api_key=self.key_edit.text().strip(),
             reasoning_effort=str(self.reasoning_combo.currentData() or "auto"),
         )
@@ -803,7 +908,7 @@ class SystemSettingsPage(QWidget):
         _clear_draft()
         self._set_dirty_state(False)
         self._refresh_current(saved)
-        self._show_feedback("已保存，AI 分析报告将使用该供应商。", error=False)
+        self._show_feedback("已保存，报告会使用该服务。", error=False)
         self.settings_saved.emit(saved)
 
     # -- security ---------------------------------------------------------
@@ -828,11 +933,11 @@ class SystemSettingsPage(QWidget):
         mode = str(self.security_combo.currentData() or "human_review")
         if mode == "hard_block":
             self.security_helper.setText(
-                "硬阻断模式下，强度达到 50 会阻断高风险报告；修改即时保存。"
+                "拦截模式下，敏感度达到 50 会拦截高风险报告；修改即时保存。"
             )
         else:
             self.security_helper.setText(
-                "选择阻断策略时，强度达到 50 才会阻断高风险报告，修改即时保存。"
+                "选择拦截策略时，敏感度达到 50 才会拦截高风险报告，修改即时保存。"
             )
 
     # -- appearance -------------------------------------------------------
@@ -885,6 +990,11 @@ def _clear_draft() -> None:
 def settings_stylesheet() -> str:
     return f"""
 QWidget#settingsPage {{ background: {COLORS["page"]}; }}
+QFrame#settingsPrimary {{
+    background: transparent;
+    border: none;
+    border-radius: 0;
+}}
 QFrame#settingsCard {{
     background: {COLORS["surface"]};
     border: 1px solid {COLORS["border"]};

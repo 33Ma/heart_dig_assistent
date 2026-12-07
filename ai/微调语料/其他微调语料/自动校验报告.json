@@ -1,0 +1,59 @@
+{
+  "status": "PASS",
+  "total": 1000,
+  "categories": {
+    "结构化解释": 350,
+    "概念问答": 250,
+    "异常边界": 200,
+    "多轮纠错": 100,
+    "引用安全格式UI": 100
+  },
+  "split_counts": {
+    "train": {
+      "结构化解释": 280,
+      "概念问答": 200,
+      "异常边界": 160,
+      "多轮纠错": 80,
+      "引用安全格式UI": 80
+    },
+    "validation": {
+      "结构化解释": 35,
+      "概念问答": 25,
+      "异常边界": 20,
+      "多轮纠错": 10,
+      "引用安全格式UI": 10
+    },
+    "test": {
+      "结构化解释": 35,
+      "概念问答": 25,
+      "异常边界": 20,
+      "多轮纠错": 10,
+      "引用安全格式UI": 10
+    }
+  },
+  "scenario_groups": 200,
+  "unique_inputs": 1000,
+  "unique_final_answers": 969,
+  "multi_turn_samples": 100,
+  "assistant_messages": 1100,
+  "strict_json_outputs_checked": 15,
+  "structured_inputs_numeric_checked": 350,
+  "duplicate_input_count": 0,
+  "cross_split_group_overlap": 0,
+  "cross_split_exact_input_overlap": 0,
+  "human_expert_review": "未执行；所有样本为合成候选语料",
+  "limits": [
+    "场景内变体共享规则，数量不等同于1000个独立真实业务案例",
+    "自动检查不代表医学专家审校或全部语义逐条人工验收",
+    "场景分组隔离不能保证不同场景之间语义完全独立，测试只用于内部开发",
+    "未上传外部平台，未启动训练；供应商格式要求需在提交前适配"
+  ],
+  "source_sha256": {
+    "build_corpus.py": "6bc3cc164fc8644cd436f042d65ad3eae56e0d8520cbaa57e4729f35663a673b",
+    "concepts.py": "af241a078d7014b47bbc80bafe05e117bb981bb3dc5c3aa4bb7e531e8d91fcc9",
+    "dialogue_cases.py": "4dc4139d90dc2dc23288ee7f1792cb54e4a00218ec03bfff441eeda4058aab80",
+    "edge_cases.py": "f3fd16b0463b294fc585699ef6d7533e052de76eec248df9815f3ebb2c85f3d4",
+    "format_safety_cases.py": "eff97aa15b5f75ec67b2b2ae4afe24c7168bc1ab045d000de78d643e58f88480",
+    "structured_cases.py": "14b99b4eed18d5d3005fcfe8ecc07d21aac87bc8774c1ca13003c7b500218977"
+  }
+}

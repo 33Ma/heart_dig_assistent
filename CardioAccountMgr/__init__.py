@@ -1,0 +1,1 @@
+"""Standalone CardioScope account viewer."""

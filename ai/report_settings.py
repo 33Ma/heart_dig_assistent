@@ -145,14 +145,15 @@ def load_report_settings(store=None) -> ReportProviderSettings:
         base_url = preset.base_url
 
     model = _value(settings, "ai/model", "").strip()
-    effort = _value(settings, "ai/reasoning_effort", "auto").strip()
+    default_effort = preset.reasoning_effort if preset is not None else "auto"
+    effort = _value(settings, "ai/reasoning_effort", default_effort).strip()
     return ReportProviderSettings(
         provider=provider,
         protocol=protocol,
         base_url=base_url,
         model=model,
         api_key=session_api_key(provider),
-        reasoning_effort=effort if effort in LEVELS else "auto",
+        reasoning_effort=effort if effort in LEVELS else default_effort,
     )
 
 

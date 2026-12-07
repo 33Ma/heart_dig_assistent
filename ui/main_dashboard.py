@@ -9,13 +9,12 @@ panel and a group comparison table.
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QThreadPool, QTimer, QRunnable, Signal, Slot
-from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPalette
+from PySide6.QtGui import QAction, QColor, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QAbstractButton,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QLineEdit,
     QMenu,
     QMessageBox,
     QProgressBar,
@@ -34,9 +33,9 @@ from ui.charts import (
     MicroDonut,
     RiskFactorBar,
     SegmentedRing,
-    Sparkline,
 )
-from ui.dashboard_data import DashboardData
+from ui.dashboard_data import DashboardData, retheme_dashboard
+from ui.dataset_details import FeatureExplanationDialog, FullStatisticsDialog
 from ui.ai_report_dialog import AIReportDialog, build_cardio_report_record
 from ui.icons import BrandMark, IconWidget, draw_icon, make_icon_pixmap
 from ui.sample_analysis import sample_stylesheet, SampleAnalysisPage
@@ -44,13 +43,14 @@ from ui.risk_stratification import RiskStratificationPage, risk_stylesheet
 from ui.feature_insight_page import FeatureInsightPage, feature_stylesheet
 from ui.settings_page import SystemSettingsPage, settings_stylesheet
 from ui.theme import COLORS, DEFAULT_FONT, rgba, theme_manager
-from algorithm.dataset import load_dataset
+from ai.report_settings import ReportProviderSettings
+from algorithm.dataset import Dataset
 from algorithm.regression import run_logistic_regression
 from algorithm.random_forest import run_random_forest
 from algorithm.neural_network import run_neural_network
 from algorithm.risk_stratification import run_risk_stratification
 from algorithm.clustering import run_clustering
-from algorithm.classification import run_classification_evaluation
+from algorithm.classification import KNN_NEIGHBORS, run_classification_evaluation
 from algorithm.feature_insight import run_feature_insight
 
 
@@ -120,16 +120,17 @@ def _emit_safely(signal, *args) -> None:
 class _ClassificationTask(QRunnable):
     """Run the head-to-head classification evaluation off the Qt UI thread."""
 
-    def __init__(self, dataset, signals: _ClassificationSignals) -> None:
+    def __init__(self, dataset, signals: _ClassificationSignals, knn_neighbors: int = KNN_NEIGHBORS) -> None:
         super().__init__()
         self.dataset = dataset
+        self.knn_neighbors = knn_neighbors
         self.signals = signals
         self.setAutoDelete(True)
 
     @Slot()
     def run(self) -> None:
         try:
-            result = run_classification_evaluation(self.dataset)
+            result = run_classification_evaluation(self.dataset, knn_neighbors=self.knn_neighbors)
         except Exception as error:  # noqa: BLE001 - reported on the page
             _emit_safely(self.signals.failed, str(error) or type(error).__name__)
             return
@@ -174,9 +175,10 @@ class _ReportContextTask(QRunnable):
     slower than the sequential path on the development machine).
     """
 
-    def __init__(self, dataset, need: frozenset[str], signals: _ReportContextSignals) -> None:
+    def __init__(self, dataset, need: frozenset[str], signals: _ReportContextSignals, *, knn_neighbors: int = KNN_NEIGHBORS) -> None:
         super().__init__()
         self.dataset = dataset
+        self.knn_neighbors = knn_neighbors
         self.need = need
         self.signals = signals
         self.setAutoDelete(True)
@@ -197,7 +199,7 @@ class _ReportContextTask(QRunnable):
                 except Exception:  # noqa: BLE001 - section is optional
                     pass
             if "evaluation" in self.need:
-                payload["evaluation"] = run_classification_evaluation(self.dataset)
+                payload["evaluation"] = run_classification_evaluation(self.dataset, knn_neighbors=self.knn_neighbors)
             if "risk" in self.need:
                 payload["risk"] = run_risk_stratification(self.dataset)
                 clusters = []
@@ -250,7 +252,7 @@ NAV_WORKSPACE = (
     ("工作台", "grid"),
     ("样本分析", "users"),
     ("风险分层", "pulse"),
-    ("特征洞察", "chart"),
+    ("特征贡献", "chart"),
     ("三维心脏", "heart"),
     ("数据导入", "upload"),
 )
@@ -313,7 +315,7 @@ def _dot(color: str, size: int = 8) -> QFrame:
 
 
 def _coming_soon(parent: QWidget, feature: str) -> None:
-    QMessageBox.information(parent, "开发中", f"{feature}功能开发中，敬请期待。")
+    QMessageBox.information(parent, "功能暂未接入", f"{feature}暂未接入当前版本。")
 
 
 # --------------------------------------------------------------------------- #
@@ -381,7 +383,7 @@ class NavButton(QAbstractButton):
 
 
 class NavRail(QFrame):
-    """Dark gradient rail with brand, sections, dataset status and account."""
+    """Dark rail with brand, sections, dataset status and account."""
 
     navigate = Signal(str)
 
@@ -389,6 +391,7 @@ class NavRail(QFrame):
         super().__init__(parent)
         self.setObjectName("dbNavRail")
         self.setFixedWidth(228)
+        self._account_override = ""
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(18, 26, 18, 26)
@@ -472,16 +475,36 @@ class NavRail(QFrame):
         self.status_label.setText(data.status)
         self.status_label.setToolTip(data.source_tooltip)
         self.status_pill.setToolTip(data.source_tooltip)
-        self.doctor_label.setText(data.doctor)
-        self.role_label.setText(data.doctor_role)
+        if self._account_override:
+            self._set_account_display(self._account_override)
+            self.role_label.setText("本机账号")
+        else:
+            self.doctor_label.setText(data.doctor)
+            self.doctor_label.setToolTip(data.doctor)
+            self.role_label.setText(data.doctor_role)
+
+    def set_account(self, account: str) -> None:
+        """Show the authenticated local account instead of a demo identity."""
+
+        self._account_override = account.strip()
+        self._set_account_display(self._account_override)
+        self.role_label.setText("本机账号")
+
+    def _set_account_display(self, account: str) -> None:
+        display = account or "当前账号"
+        self.doctor_label.setText(
+            QFontMetrics(self.doctor_label.font()).elidedText(
+                display,
+                Qt.TextElideMode.ElideRight,
+                124,
+            )
+        )
+        self.doctor_label.setToolTip(display)
 
     def paintEvent(self, event) -> None:  # noqa: N802
         del event
         painter = QPainter(self)
-        gradient = QLinearGradient(QPointF(self.width() * 0.18, 0), QPointF(self.width() * 0.30, self.height()))
-        gradient.setColorAt(0.0, QColor(COLORS["navy"]))
-        gradient.setColorAt(1.0, QColor(COLORS["navy_deep"]))
-        painter.fillRect(self.rect(), gradient)
+        painter.fillRect(self.rect(), QColor(COLORS["navy"]))
         painter.end()
 
     def set_active(self, name: str) -> None:
@@ -527,24 +550,6 @@ class TopBar(QFrame):
         layout.addLayout(titles)
         layout.addStretch(1)
 
-        search_box = QFrame()
-        search_box.setObjectName("dbSearchBox")
-        search_box.setFixedSize(218, 36)
-        search_layout = QHBoxLayout(search_box)
-        search_layout.setContentsMargins(12, 0, 12, 0)
-        search_layout.setSpacing(8)
-        search_layout.addWidget(_icon("search", 15, COLORS["text_muted"]))
-        self.search = QLineEdit()
-        self.search.setObjectName("dbSearchInput")
-        self.search.setFrame(False)
-        self.search.setPlaceholderText("搜索特征、分层或统计结果")
-        self.search.setFont(_font(11))
-        palette = self.search.palette()
-        palette.setColor(QPalette.ColorRole.PlaceholderText, QColor(COLORS["text_muted"]))
-        self.search.setPalette(palette)
-        search_layout.addWidget(self.search, 1)
-        layout.addWidget(search_box)
-
         chip = _ChipFrame()
         chip.setObjectName("dbDatasetChip")
         chip.setFixedHeight(36)
@@ -560,18 +565,6 @@ class TopBar(QFrame):
         chip_layout.addWidget(self.dataset_label)
         self.dataset_chip = chip
         layout.addWidget(chip)
-        self.search_box = search_box
-
-        self.bell = QPushButton()
-        self.bell.setObjectName("dbIcon")
-        self.bell.setFixedSize(36, 36)
-        self.bell.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.bell.setIcon(make_icon_pixmap("bell", 16, COLORS["text_secondary"]))
-        self.bell.setIconSize(QSize(16, 16))
-        self.bell.setToolTip("通知")
-        self.bell.clicked.connect(lambda: _coming_soon(self, "通知中心"))
-        layout.addWidget(self.bell)
-
         self.theme_button = QPushButton()
         self.theme_button.setObjectName("dbIcon")
         self.theme_button.setFixedSize(36, 36)
@@ -614,7 +607,6 @@ class TopBar(QFrame):
     def set_compact(self, compact: bool) -> None:
         """Use the compact Pixso header for analysis pages."""
 
-        self.search_box.setVisible(not compact)
         self.dataset_chip.setVisible(not compact)
 
     def _show_account_menu(self) -> None:
@@ -632,53 +624,139 @@ class TopBar(QFrame):
 # --------------------------------------------------------------------------- #
 # cards
 # --------------------------------------------------------------------------- #
-class KpiCard(QFrame):
-    """One headline metric with icon chip, badge and sparkline."""
+class RiskMixBar(QWidget):
+    """A compact, proportional view of the target-grade distribution."""
 
-    def __init__(self, metric, parent: QWidget | None = None) -> None:
+    def __init__(self, slices, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("dbCard")
-        self.setFixedHeight(132)
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        for item in slices:
+            segment = QFrame()
+            segment.setFixedHeight(8)
+            segment.setStyleSheet(
+                f"background: {item.color}; border-radius: 4px;"
+            )
+            layout.addWidget(segment, max(1, round(item.percent * 10)))
+
+
+class PriorityRiskCard(QFrame):
+    """The one decision-led headline on the workbench."""
+
+    stratify_requested = Signal()
+
+    def __init__(self, data: DashboardData, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("dbPriorityPanel")
+        self.setMinimumWidth(440)
+        self.setFixedHeight(148)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
+        high_risk = next(
+            (item for item in data.risk_slices if item.key == "grade2_4"),
+            None,
+        )
+        high_count = str(high_risk.count) if high_risk is not None else "—"
+        high_percent = f"{high_risk.percent:.1f}%" if high_risk is not None else "—"
+
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 14)
+        layout.setContentsMargins(20, 14, 20, 14)
         layout.setSpacing(8)
 
         head = QHBoxLayout()
         head.setSpacing(8)
-        head.addWidget(_label(metric.label, size=11, color=COLORS["text_secondary"]))
-        head.addStretch(1)
-        chip = QFrame()
-        chip.setFixedSize(28, 28)
-        chip.setStyleSheet(
-            f"background: {rgba(metric.icon_color, 0.12)}; border-radius: 8px;"
+        title_stack = QVBoxLayout()
+        title_stack.setSpacing(1)
+        title_stack.addWidget(
+            _label("当前诊断焦点", size=9, color=COLORS["danger"], bold=True)
         )
-        chip_layout = QHBoxLayout(chip)
-        chip_layout.setContentsMargins(0, 0, 0, 0)
-        chip_layout.addWidget(_icon(metric.icon, 15, metric.icon_color), 0, Qt.AlignmentFlag.AlignCenter)
-        head.addWidget(chip)
+        title_stack.addWidget(
+            _label("高风险样本", size=15, color=COLORS["text"], bold=True)
+        )
+        head.addLayout(title_stack)
+        head.addStretch(1)
+
+        action = QPushButton("查看风险分层")
+        action.setObjectName("dbSubtle")
+        action.setCursor(Qt.CursorShape.PointingHandCursor)
+        action.setFixedHeight(28)
+        action.setIcon(make_icon_pixmap("chevron-right", 12, COLORS["primary"]))
+        action.setIconSize(QSize(12, 12))
+        action.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        action.clicked.connect(self.stratify_requested.emit)
+        head.addWidget(action, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(head)
 
         value_row = QHBoxLayout()
-        value_row.setSpacing(4)
-        value_row.setContentsMargins(0, 0, 0, 4)
-        value_row.addWidget(_label(metric.value, size=30, color=COLORS["text"], bold=True))
-        unit = _label(metric.unit, size=10, color=COLORS["text_muted"])
-        value_row.addWidget(unit, 0, Qt.AlignmentFlag.AlignBottom)
+        value_row.setSpacing(5)
+        value_row.addWidget(_label(high_count, size=32, color=COLORS["text"], bold=True))
+        value_row.addWidget(_label("例", size=11, color=COLORS["text_muted"]), 0, Qt.AlignmentFlag.AlignBottom)
+        value_row.addSpacing(12)
+        value_row.addWidget(
+            _label(f"占总样本 {high_percent}", size=10, color=COLORS["text_secondary"]),
+            0,
+            Qt.AlignmentFlag.AlignBottom,
+        )
         value_row.addStretch(1)
+        value_row.addWidget(
+            _label("target 2–4 级", size=10, color=COLORS["danger"], bold=True),
+            0,
+            Qt.AlignmentFlag.AlignBottom,
+        )
         layout.addLayout(value_row)
 
-        foot = QHBoxLayout()
-        foot.setSpacing(8)
-        foot.addWidget(_pill(metric.badge, metric.badge_color), 0, Qt.AlignmentFlag.AlignVCenter)
-        foot.addStretch(1)
-        foot.addWidget(
-            Sparkline(metric.sparkline, metric.sparkline_color),
-            0,
-            Qt.AlignmentFlag.AlignVCenter,
+        layout.addWidget(RiskMixBar(data.risk_slices))
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        footer.addWidget(
+            _label("按 target 分级汇总，先看高风险人群", size=9, color=COLORS["text_muted"])
         )
-        layout.addLayout(foot)
+        footer.addStretch(1)
+        footer.addWidget(
+            _label(data.target_positive, size=9, color=COLORS["text_secondary"], bold=True)
+        )
+        layout.addLayout(footer)
+
+
+class MetricStrip(QFrame):
+    """A supporting metric with less visual weight than the priority card."""
+
+    def __init__(self, metric, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("dbMetricStrip")
+        self.setFixedHeight(68)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(14, 10, 14, 10)
+        layout.setSpacing(10)
+        chip = QFrame()
+        chip.setObjectName("dbMetricIcon")
+        chip.setFixedSize(28, 28)
+        chip.setStyleSheet(
+            f"background: {rgba(metric.icon_color, 0.11)}; border-radius: 7px;"
+        )
+        chip_layout = QHBoxLayout(chip)
+        chip_layout.setContentsMargins(0, 0, 0, 0)
+        chip_layout.addWidget(
+            _icon(metric.icon, 15, metric.icon_color),
+            0,
+            Qt.AlignmentFlag.AlignCenter,
+        )
+        layout.addWidget(chip)
+
+        copy = QVBoxLayout()
+        copy.setSpacing(1)
+        copy.addWidget(_label(metric.label, size=9, color=COLORS["text_secondary"]))
+        value = QHBoxLayout()
+        value.setSpacing(3)
+        value.addWidget(_label(metric.value, size=21, color=COLORS["text"], bold=True))
+        value.addWidget(_label(metric.unit, size=9, color=COLORS["text_muted"]), 0, Qt.AlignmentFlag.AlignBottom)
+        copy.addLayout(value)
+        layout.addLayout(copy)
+        layout.addStretch(1)
+        layout.addWidget(_label(metric.badge, size=9, color=metric.badge_color, bold=True))
 
 
 class ChartCard(QFrame):
@@ -688,7 +766,7 @@ class ChartCard(QFrame):
 
     def __init__(self, data: DashboardData, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setObjectName("dbCard")
+        self.setObjectName("dbPrimaryPanel")
         self.setMinimumWidth(380)
 
         layout = QVBoxLayout(self)
@@ -720,7 +798,7 @@ class ChartCard(QFrame):
 
         foot = QHBoxLayout()
         foot.setSpacing(6)
-        foot.addWidget(_icon("sparkles", 13, COLORS["primary"]), 0, Qt.AlignmentFlag.AlignVCenter)
+        foot.addWidget(_icon("info", 13, COLORS["primary"]), 0, Qt.AlignmentFlag.AlignVCenter)
         foot.addWidget(_label(data.insight, size=9, color=COLORS["text_secondary"]))
         foot.addStretch(1)
         layout.addLayout(foot)
@@ -842,6 +920,8 @@ class TargetCard(QFrame):
 class RiskFactorCard(QFrame):
     """Key risk factors with proportional bars."""
 
+    feature_help_requested = Signal()
+
     def __init__(self, data: DashboardData, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("dbCard")
@@ -857,7 +937,7 @@ class RiskFactorCard(QFrame):
         titles = QVBoxLayout()
         titles.setSpacing(2)
         titles.addWidget(_label("关键风险因素占比", size=13, color=COLORS["text"], bold=True))
-        titles.addWidget(_label(f"基于 {data.total_count} 例 Cleveland 样本统计", size=9, color=COLORS["text_muted"]))
+        titles.addWidget(_label(f"基于当前 {data.total_count} 例样本统计", size=9, color=COLORS["text_muted"]))
         head.addLayout(titles)
         head.addStretch(1)
         chip = QPushButton("查看特征说明")
@@ -867,7 +947,7 @@ class RiskFactorCard(QFrame):
         chip.setIcon(make_icon_pixmap("chevron-right", 11, COLORS["primary"]))
         chip.setIconSize(QSize(11, 11))
         chip.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        chip.clicked.connect(lambda: _coming_soon(self, "特征说明"))
+        chip.clicked.connect(self.feature_help_requested.emit)
         head.addWidget(chip, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(head)
 
@@ -883,6 +963,8 @@ class RiskFactorCard(QFrame):
 
 class ComparisonCard(QFrame):
     """Positive versus negative group indicator comparison."""
+
+    full_statistics_requested = Signal()
 
     def __init__(self, data: DashboardData, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -904,7 +986,7 @@ class ComparisonCard(QFrame):
         link.setIcon(make_icon_pixmap("chevron-right", 12, COLORS["primary"]))
         link.setIconSize(QSize(12, 12))
         link.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
-        link.clicked.connect(lambda: _coming_soon(self, "完整统计"))
+        link.clicked.connect(self.full_statistics_requested.emit)
         head.addWidget(link)
         layout.addLayout(head)
 
@@ -971,7 +1053,7 @@ class Toast(QFrame):
         layout = QHBoxLayout(self)
         layout.setContentsMargins(14, 9, 16, 9)
         layout.setSpacing(8)
-        layout.addWidget(IconWidget("sparkles", 14, COLORS["success"]))
+        layout.addWidget(IconWidget("info", 14, COLORS["success"]))
         self.label = _label("", size=11, color="#FFFFFF")
         layout.addWidget(self.label)
 
@@ -1017,6 +1099,10 @@ class MainDashboard(QWidget):
         self._sample_regression_result = None
         self._sample_forest_result = None
         self._sample_neural_result = None
+        self._forest_loading = False
+        self._neural_loading = False
+        self._neural_structure = (32, 16)
+        self._knn_neighbors = KNN_NEIGHBORS
         self._sample_classification_result = None
         self._classification_loading = False
         self._sample_page = None
@@ -1034,14 +1120,24 @@ class MainDashboard(QWidget):
         self._feature_generation = 0
         self._report_preparing = False
         self._settings_page = None
+        self._report_settings_override: ReportProviderSettings | None = None
         self._heart_page = None
         self._active_page = "工作台"
 
+        self._build_shell()
+        if data is None:
+            self.show_empty()
+        else:
+            self.set_data(data)
+
+    def _build_shell(self) -> None:
         self.setObjectName("dbRoot")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(stylesheet())
 
-        root = QHBoxLayout(self)
+        root = self.layout()
+        if root is None:
+            root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
@@ -1072,10 +1168,53 @@ class MainDashboard(QWidget):
 
         self._toast = Toast(self)
 
-        if data is None:
+    def refresh_theme(self) -> None:
+        active = self._active_page
+        sample_tab = "regression"
+        if self._scroll.widget() is self._sample_page and self._sample_page is not None:
+            sample_tab = next(
+                key for key, button in self._sample_page.subnav.buttons.items() if button.isChecked()
+            )
+        risk_view = None
+        if self._scroll.widget() is self._risk_page and self._risk_page is not None:
+            risk_view = (
+                self._risk_page.stack.currentIndex(),
+                self._risk_page._cluster_method,
+                self._risk_page._cluster_k,
+            )
+        scroll_position = self._scroll.verticalScrollBar().value()
+        # The VTK page owns the loaded volume and its OpenGL context.
+        if self._heart_page is not None:
+            if self._scroll.widget() is self._heart_page:
+                self._scroll.takeWidget()
+            self._heart_page.setParent(self)
+            self._heart_page.hide()
+        self._sample_page = self._risk_page = self._feature_page = self._settings_page = None
+        self._toast.deleteLater()
+        root = self.layout()
+        while root.count():
+            widget = root.takeAt(0).widget()
+            widget.hide()
+            widget.deleteLater()
+        self.data = retheme_dashboard(self.data)
+        self._build_shell()
+        self.set_account(self._account)
+        if self.data.analysis_dataset is None:
             self.show_empty()
+            if active == "系统设置":
+                self._show_settings()
+        elif active == "样本分析":
+            self._show_sample_analysis(cached=True)
+            if self._sample_page is not None:
+                self._sample_page.subnav._select(sample_tab)
         else:
-            self.set_data(data)
+            self._on_navigate(active)
+            if risk_view is not None and self._risk_page is not None:
+                mode, method, k = risk_view
+                self._risk_page._select_method(method)
+                self._risk_page._select_k(k)
+                self._risk_page._set_mode(mode)
+        QTimer.singleShot(0, self, lambda: self._scroll.verticalScrollBar().setValue(scroll_position))
 
     def show_toast(self, text: str) -> None:
         self._toast.show_message(text)
@@ -1106,6 +1245,8 @@ class MainDashboard(QWidget):
         self._sample_regression_result = None
         self._sample_forest_result = None
         self._sample_neural_result = None
+        self._forest_loading = False
+        self._neural_loading = False
         self._sample_classification_result = None
         self._sample_page = None
         self._sample_dataset = None
@@ -1118,12 +1259,12 @@ class MainDashboard(QWidget):
     def show_empty(self, message: str = "") -> None:
         """Placeholder shown while the dataset is still being loaded."""
 
-        self._set_shell_state("正在载入数据集…", "等待载入数据集")
+        self._set_shell_state("正在读取数据集…", "等待数据就绪")
         self._replace_content(
             self._placeholder_content(
-                icon="sparkles",
-                title="正在载入数据集",
-                detail=message,
+                icon="file-text",
+                title="正在读取数据集",
+                detail=message or "首次打开会读取内置 Cleveland 数据集。",
                 accent=COLORS["primary"],
             )
         )
@@ -1131,7 +1272,7 @@ class MainDashboard(QWidget):
     def show_error(self, message: str, detail: str = "") -> None:
         """Error state with a retry button; the shell re-loads on ``retry_requested``."""
 
-        self._set_shell_state("数据集未载入", "等待载入数据集")
+        self._set_shell_state("数据集暂时不可用", "可重新读取")
         self._replace_content(
             self._placeholder_content(
                 icon="file-text",
@@ -1142,14 +1283,14 @@ class MainDashboard(QWidget):
             )
         )
 
-    def show_loading(self, message: str = "正在读取 Cleveland 数据集") -> None:
+    def show_loading(self, message: str = "正在读取 Cleveland 数据集，请稍候。") -> None:
         """Transient state shown when a reload takes long enough to be noticed."""
 
-        self._set_shell_state("正在载入数据集…", "等待载入数据集")
+        self._set_shell_state("正在读取数据集…", "等待数据就绪")
         self._replace_content(
             self._placeholder_content(
-                icon="sparkles",
-                title="正在重新载入数据集",
+                icon="file-text",
+                title="正在读取数据集",
                 detail=message,
                 accent=COLORS["primary"],
                 busy=True,
@@ -1223,7 +1364,7 @@ class MainDashboard(QWidget):
             card_layout.addWidget(body)
 
         if with_retry:
-            retry = QPushButton("重新加载")
+            retry = QPushButton("再试一次")
             retry.setObjectName("dbPrimary")
             retry.setFixedSize(120, 36)
             retry.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -1247,6 +1388,12 @@ class MainDashboard(QWidget):
     def _replace_content(self, content: QWidget, *, scroll: bool = True) -> None:
         previous = self._scroll.takeWidget()
         if previous is not None and previous is not content:
+            if previous is self._sample_page:
+                self._sample_page = None
+            if previous is self._risk_page:
+                self._risk_page = None
+            if previous is self._feature_page:
+                self._feature_page = None
             if not previous.property("dbCached"):
                 shutdown = getattr(previous, "shutdown", None)
                 if callable(shutdown):
@@ -1278,24 +1425,6 @@ class MainDashboard(QWidget):
         row.addLayout(titles)
         row.addStretch(1)
 
-        sample = QPushButton("全量样本")
-        sample.setObjectName("dbGhost")
-        sample.setFixedHeight(36)
-        sample.setCursor(Qt.CursorShape.PointingHandCursor)
-        sample.setIcon(make_icon_pixmap("calendar", 14, COLORS["text_secondary"]))
-        sample.setIconSize(QSize(14, 14))
-        sample.clicked.connect(lambda: _coming_soon(self, "样本范围筛选"))
-        row.addWidget(sample, 0, Qt.AlignmentFlag.AlignVCenter)
-
-        export = QPushButton("导出数据")
-        export.setObjectName("dbGhost")
-        export.setFixedHeight(36)
-        export.setCursor(Qt.CursorShape.PointingHandCursor)
-        export.setIcon(make_icon_pixmap("upload", 14, COLORS["text"]))
-        export.setIconSize(QSize(14, 14))
-        export.clicked.connect(lambda: _coming_soon(self, "数据导出"))
-        row.addWidget(export, 0, Qt.AlignmentFlag.AlignVCenter)
-
         report = QPushButton("分析报告")
         report.setObjectName("dbPrimary")
         report.setFixedHeight(36)
@@ -1308,12 +1437,25 @@ class MainDashboard(QWidget):
 
     def _kpi_row(self) -> QWidget:
         holder = QWidget()
-        holder.setFixedHeight(132)
+        holder.setFixedHeight(148)
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(16)
-        for metric in self.data.kpis:
-            row.addWidget(KpiCard(metric), 1)
+
+        priority = PriorityRiskCard(self.data)
+        priority.stratify_requested.connect(self._show_risk_stratification)
+        row.addWidget(priority, 3)
+
+        metrics = {metric.key: metric for metric in self.data.kpis}
+        supporting = QWidget()
+        supporting_layout = QVBoxLayout(supporting)
+        supporting_layout.setContentsMargins(0, 0, 0, 0)
+        supporting_layout.setSpacing(12)
+        for key in ("age", "trestbps"):
+            metric = metrics.get(key)
+            if metric is not None:
+                supporting_layout.addWidget(MetricStrip(metric))
+        row.addWidget(supporting, 2)
         return holder
 
     def _core_row(self) -> QWidget:
@@ -1342,8 +1484,12 @@ class MainDashboard(QWidget):
         row = QHBoxLayout(holder)
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(16)
-        row.addWidget(RiskFactorCard(self.data), 49)
-        row.addWidget(ComparisonCard(self.data), 51)
+        risk_factors = RiskFactorCard(self.data)
+        risk_factors.feature_help_requested.connect(lambda: self._open_dataset_details(FeatureExplanationDialog))
+        comparisons = ComparisonCard(self.data)
+        comparisons.full_statistics_requested.connect(lambda: self._open_dataset_details(FullStatisticsDialog))
+        row.addWidget(risk_factors, 49)
+        row.addWidget(comparisons, 51)
         return holder
 
     def _distribution_row(self) -> QWidget:
@@ -1357,14 +1503,29 @@ class MainDashboard(QWidget):
         return holder
 
     # -- behaviour --------------------------------------------------------
+    def _open_dataset_details(self, dialog_class) -> None:
+        try:
+            dataset = self._current_dataset()
+        except ValueError as exc:
+            self.show_toast(str(exc))
+            return
+        dialog_class(dataset, self.data.dataset, self).exec()
+
+    def _current_dataset(self) -> Dataset:
+        dataset = self.data.analysis_dataset
+        if dataset is None:
+            raise ValueError("请先读取数据集，再运行分析。")
+        return dataset
+
     def set_account(self, account: str) -> None:
         self._account = account
+        self.nav.set_account(account)
         self.topbar.avatar.setToolTip(f"当前账号：{account}")
 
     def _on_navigate(self, name: str) -> None:
         if name != "风险分层":
             self._risk_requested = False
-        if name != "特征洞察":
+        if name != "特征贡献":
             self._feature_requested = False
         if name == "工作台":
             self.nav.set_active(name)
@@ -1379,7 +1540,7 @@ class MainDashboard(QWidget):
         if name == "风险分层":
             self._show_risk_stratification()
             return
-        if name == "特征洞察":
+        if name == "特征贡献":
             self._show_feature_insight()
             return
         if name == "三维心脏":
@@ -1406,6 +1567,7 @@ class MainDashboard(QWidget):
     def _show_sample_analysis(self, *, cached: bool = False) -> None:
         """Render the Pixso sample-analysis shell without changing the workbench data."""
 
+        self._active_page = "样本分析"
         if cached and self._sample_regression_result is not None and self._sample_dataset is not None:
             self._render_sample_analysis(
                 self._sample_dataset,
@@ -1417,7 +1579,7 @@ class MainDashboard(QWidget):
             return
 
         try:
-            dataset = load_dataset()
+            dataset = self._current_dataset()
             result = run_logistic_regression(dataset, predictors=("cp", "oldpeak"))
         except Exception as exc:  # pragma: no cover - defensive UI fallback
             self.nav.set_active("样本分析")
@@ -1444,33 +1606,36 @@ class MainDashboard(QWidget):
         self.nav.set_active("样本分析")
         self._active_page = "样本分析"
         self.topbar.set_compact(True)
-        self.topbar.title_label.setText("回归分析")
+        self.topbar.title_label.setText("样本分析")
         self.topbar.subtitle_label.setText("")
-        page = SampleAnalysisPage(result, forest_result, neural_result, classification_result)
+        page = SampleAnalysisPage(result, forest_result, neural_result, classification_result, dataset=dataset)
         self._sample_page = page
         self._sample_regression_result = result
         self._sample_forest_result = forest_result
         self._sample_neural_result = neural_result
         self._sample_classification_result = classification_result
+        if classification_result is not None:
+            self._knn_neighbors = classification_result.knn_neighbors
         self._sample_dataset = dataset
         page.regression_changed.connect(self._set_sample_regression_result)
         page.neural_structure_requested.connect(self._rerun_neural_network)
+        page.knn_neighbors_requested.connect(self._rerun_knn)
         page.evaluation_requested.connect(lambda: self._start_classification_task(dataset, page))
         page.setStyleSheet(sample_stylesheet())
         self._replace_content(page)
 
-        if forest_result is None:
+        if forest_result is None and not self._forest_loading:
+            self._forest_loading = True
             signals = _ForestSignals(self)
             signals.finished.connect(self._set_sample_forest_result)
-            signals.finished.connect(page.set_forest_result)
-            signals.failed.connect(lambda error: page.set_forest_result(None, error))
+            signals.failed.connect(lambda error: self._sample_task_failed("forest", dataset, error))
             task = _ForestTask(dataset, signals)
             QThreadPool.globalInstance().start(task)
-        if neural_result is None:
-            self._start_neural_task(dataset, page, (32, 16))
+        if neural_result is None and not self._neural_loading:
+            self._start_neural_task(dataset, page, self._neural_structure)
 
     def _start_classification_task(self, dataset, page: SampleAnalysisPage) -> None:
-        """Lazily evaluate the three models the first time the tab is opened."""
+        """Evaluate four models when KNN analysis or comparison is first opened."""
 
         if self._sample_classification_result is not None:
             # The page was built with the cached result, nothing to do.
@@ -1478,12 +1643,23 @@ class MainDashboard(QWidget):
         if self._classification_loading:
             return
         self._classification_loading = True
+        neighbors = self._knn_neighbors
+        page.set_knn_loading(neighbors)
         signals = _ClassificationSignals(self)
         signals.finished.connect(self._set_sample_classification_result)
-        signals.failed.connect(lambda error: self._classification_failed(page, error))
-        QThreadPool.globalInstance().start(_ClassificationTask(dataset, signals))
+        signals.failed.connect(lambda error: self._classification_failed(dataset, neighbors, error))
+        QThreadPool.globalInstance().start(_ClassificationTask(dataset, signals, neighbors))
+
+    def _rerun_knn(self, neighbors: int) -> None:
+        if self._classification_loading or self._sample_page is None or self._sample_dataset is None:
+            return
+        self._knn_neighbors = neighbors
+        self._sample_classification_result = None
+        self._start_classification_task(self._sample_dataset, self._sample_page)
 
     def _set_sample_classification_result(self, result) -> None:
+        if result.dataset_fingerprint != self._current_dataset().fingerprint or result.knn_neighbors != self._knn_neighbors:
+            return
         self._classification_loading = False
         self._sample_classification_result = result
         page = self._sample_page
@@ -1495,8 +1671,13 @@ class MainDashboard(QWidget):
             # The page was destroyed while the task was running.
             self._sample_page = None
 
-    def _classification_failed(self, page, error: str) -> None:
+    def _classification_failed(self, dataset, neighbors: int, error: str) -> None:
+        if dataset is not self.data.analysis_dataset or neighbors != self._knn_neighbors:
+            return
         self._classification_loading = False
+        page = self._sample_page
+        if page is None:
+            return
         try:
             page.set_evaluation_result(None, error)
         except RuntimeError:
@@ -1508,10 +1689,11 @@ class MainDashboard(QWidget):
         page: SampleAnalysisPage,
         hidden_layer_sizes: tuple[int, ...],
     ) -> None:
+        self._neural_loading = True
+        self._neural_structure = hidden_layer_sizes
         signals = _NeuralSignals(self)
         signals.finished.connect(self._set_sample_neural_result)
-        signals.finished.connect(page.set_neural_result)
-        signals.failed.connect(lambda error: page.set_neural_result(None, error))
+        signals.failed.connect(lambda error: self._sample_task_failed("neural", dataset, error))
         task = _NeuralTask(dataset, signals, hidden_layer_sizes)
         QThreadPool.globalInstance().start(task)
 
@@ -1522,21 +1704,46 @@ class MainDashboard(QWidget):
         self._start_neural_task(self._sample_dataset, self._sample_page, hidden_layer_sizes)
 
     def _set_sample_regression_result(self, result) -> None:
+        if result.dataset_fingerprint != self._current_dataset().fingerprint:
+            return
         self._sample_regression_result = result
 
     def _set_sample_forest_result(self, result) -> None:
+        if result.dataset_fingerprint != self._current_dataset().fingerprint:
+            return
         self._sample_forest_result = result
+        self._forest_loading = False
+        if self._sample_page is not None:
+            self._sample_page.set_forest_result(result)
 
     def _set_sample_neural_result(self, result) -> None:
+        if result.dataset_fingerprint != self._current_dataset().fingerprint:
+            return
         self._sample_neural_result = result
+        self._neural_loading = False
+        if self._sample_page is not None:
+            self._sample_page.set_neural_result(result)
+
+    def _sample_task_failed(self, kind: str, dataset: Dataset, error: str) -> None:
+        if dataset is not self.data.analysis_dataset:
+            return
+        if kind == "forest":
+            self._forest_loading = False
+            if self._sample_page is not None:
+                self._sample_page.set_forest_result(None, error)
+        else:
+            self._neural_loading = False
+            if self._sample_page is not None:
+                self._sample_page.set_neural_result(None, error)
 
     def _show_risk_stratification(self) -> None:
         """Render the 风险分层 page, recomputing only when no result is cached."""
 
         self.nav.set_active("风险分层")
+        self._active_page = "风险分层"
         self.topbar.set_compact(True)
         self.topbar.title_label.setText("风险分层")
-        self.topbar.subtitle_label.setText("基于 Cleveland 数据集 · 逻辑回归 + 随机森林 融合模型")
+        self.topbar.subtitle_label.setText(f"基于 {self.data.dataset} · 逻辑回归 + 随机森林 融合模型")
         self._risk_requested = True
 
         if self._risk_result is not None:
@@ -1556,7 +1763,7 @@ class MainDashboard(QWidget):
         if self._risk_loading:
             return
         try:
-            dataset = load_dataset()
+            dataset = self._current_dataset()
         except Exception as exc:  # pragma: no cover - defensive UI fallback
             self._risk_requested = False
             self._replace_content(
@@ -1613,11 +1820,12 @@ class MainDashboard(QWidget):
         )
 
     def _show_feature_insight(self) -> None:
-        """Render the 特征洞察 page, computing it once per dataset."""
+        """Render the 特征贡献 page, computing it once per dataset."""
 
-        self.nav.set_active("特征洞察")
+        self.nav.set_active("特征贡献")
+        self._active_page = "特征贡献"
         self.topbar.set_compact(True)
-        self.topbar.title_label.setText("特征洞察")
+        self.topbar.title_label.setText("特征贡献")
         self.topbar.subtitle_label.setText("13 个临床特征 · 模型依赖度与单变量判别力")
         self._feature_requested = True
 
@@ -1629,7 +1837,7 @@ class MainDashboard(QWidget):
         self._replace_content(
             self._placeholder_content(
                 icon="chart",
-                title="正在计算特征洞察",
+                title="正在计算特征贡献",
                 detail="逐折打乱特征估计模型依赖度，并单独评估每个特征的判别力…",
                 accent=COLORS["primary"],
                 busy=True,
@@ -1638,13 +1846,13 @@ class MainDashboard(QWidget):
         if self._feature_loading:
             return
         try:
-            dataset = load_dataset()
+            dataset = self._current_dataset()
         except Exception as exc:  # pragma: no cover - defensive UI fallback
             self._feature_requested = False
             self._replace_content(
                 self._placeholder_content(
                     icon="file-text",
-                    title="特征洞察暂不可用",
+                    title="特征贡献暂不可用",
                     detail=str(exc),
                     accent=COLORS["danger"],
                 )
@@ -1662,7 +1870,7 @@ class MainDashboard(QWidget):
         page = FeatureInsightPage(result)
         page.setStyleSheet(feature_stylesheet())
         self._feature_page = page
-        self._active_page = "特征洞察"
+        self._active_page = "特征贡献"
         self._replace_content(page)
 
     def _show_heart_view(self) -> None:
@@ -1717,7 +1925,7 @@ class MainDashboard(QWidget):
         self._replace_content(
             self._placeholder_content(
                 icon="file-text",
-                title="特征洞察暂不可用",
+                title="特征贡献暂不可用",
                 detail=error,
                 accent=COLORS["danger"],
             )
@@ -1731,13 +1939,16 @@ class MainDashboard(QWidget):
         self.topbar.title_label.setText("系统设置")
         self.topbar.subtitle_label.setText("")
         page = SystemSettingsPage()
-        page.settings_saved.connect(
-            lambda _settings: self.show_toast("AI 报告供应商设置已保存")
-        )
+        page.settings_saved.connect(self._on_report_settings_saved)
         page.setStyleSheet(settings_stylesheet())
         self._settings_page = page
         self._active_page = "系统设置"
         self._replace_content(page)
+
+    def _on_report_settings_saved(self, settings) -> None:
+        if isinstance(settings, ReportProviderSettings):
+            self._report_settings_override = settings
+        self.show_toast("报告服务设置已保存")
 
     def _open_ai_report(self) -> None:
         """Open the provider dialog once every report section is available."""
@@ -1767,16 +1978,14 @@ class MainDashboard(QWidget):
         return tuple(missing)
 
     def _prepare_report(self, missing: tuple[str, ...]) -> None:
-        dataset = self._sample_dataset
-        if dataset is None:
-            try:
-                dataset = load_dataset()
-            except Exception as exc:  # pragma: no cover - defensive UI fallback
-                self.show_toast(f"无法读取数据集：{exc}")
-                return
+        try:
+            dataset = self._current_dataset()
+        except ValueError as exc:
+            self.show_toast(str(exc))
+            return
 
-        progress = QProgressDialog("正在汇总模型、分层与特征结果…", "跳过等待", 0, 0, self)
-        progress.setWindowTitle("准备分析报告")
+        progress = QProgressDialog("正在准备报告内容，请稍候…", "取消等待", 0, 0, self)
+        progress.setWindowTitle("准备报告")
         progress.setWindowModality(Qt.WindowModality.ApplicationModal)
         progress.setMinimumDuration(0)
         progress.setMinimumWidth(380)
@@ -1793,6 +2002,9 @@ class MainDashboard(QWidget):
         signals = _ReportContextSignals(self)
 
         def finish(payload) -> None:
+            if dataset is not self.data.analysis_dataset:
+                close_progress()
+                return
             self._report_preparing = False
             self._store_report_context(payload)
             if state["closed"]:
@@ -1801,6 +2013,9 @@ class MainDashboard(QWidget):
             self._show_report_dialog()
 
         def fail(error: str) -> None:
+            if dataset is not self.data.analysis_dataset:
+                close_progress()
+                return
             self._report_preparing = False
             if state["closed"]:
                 return
@@ -1809,6 +2024,9 @@ class MainDashboard(QWidget):
 
         def skip() -> None:
             if state["closed"]:
+                return
+            if dataset is not self.data.analysis_dataset:
+                close_progress()
                 return
             self._report_preparing = False
             close_progress()
@@ -1824,10 +2042,12 @@ class MainDashboard(QWidget):
             # called programmatically, so the button is wired directly.
             cancel_button.clicked.connect(skip)
         QThreadPool.globalInstance().start(
-            _ReportContextTask(dataset, frozenset(missing), signals)
+            _ReportContextTask(dataset, frozenset(missing), signals, knn_neighbors=self._knn_neighbors)
         )
 
     def _store_report_context(self, payload: dict) -> None:
+        if payload["dataset"] is not self.data.analysis_dataset:
+            return
         if "dataset" in payload:
             self._sample_dataset = payload["dataset"]
         if "regression" in payload:
@@ -1836,7 +2056,7 @@ class MainDashboard(QWidget):
             self._sample_forest_result = payload["forest"]
         if "neural" in payload:
             self._sample_neural_result = payload["neural"]
-        if "evaluation" in payload:
+        if "evaluation" in payload and payload["evaluation"].knn_neighbors == self._knn_neighbors:
             self._sample_classification_result = payload["evaluation"]
         if "risk" in payload:
             self._risk_result = payload["risk"]
@@ -1856,7 +2076,11 @@ class MainDashboard(QWidget):
             evaluation=self._sample_classification_result,
             features=self._feature_result,
         )
-        AIReportDialog(record, self).exec()
+        AIReportDialog(
+            record,
+            self,
+            settings=self._report_settings_override,
+        ).exec()
 
     def _not_ready(self, feature: str) -> None:
         _coming_soon(self, feature)
@@ -1877,19 +2101,22 @@ QFrame#dbCard {{
     border: 1px solid {COLORS["border"]};
     border-radius: 18px;
 }}
-QFrame#dbSearchBox, QFrame#dbDatasetChip {{
+QFrame#dbPriorityPanel, QFrame#dbPrimaryPanel {{
+    background: transparent;
+    border: none;
+}}
+QFrame#dbMetricStrip {{
+    background: {COLORS["surface"]};
+    border: 1px solid {COLORS["grid"]};
+    border-radius: 8px;
+}}
+QFrame#dbDatasetChip {{
     background: {COLORS["input"]};
     border: 1px solid {COLORS["border"]};
     border-radius: 10px;
 }}
 QFrame#dbDatasetChip {{
     background: {COLORS["surface"]};
-}}
-QLineEdit#dbSearchInput {{
-    background: transparent;
-    border: none;
-    font-size: 11px;
-    color: {COLORS["text"]};
 }}
 QPushButton#dbIcon {{
     background: {COLORS["surface"]};
@@ -1906,18 +2133,6 @@ QPushButton#dbAvatar {{
 }}
 QPushButton#dbAvatar:hover {{
     background: {COLORS["primary_hover"]};
-}}
-QPushButton#dbGhost {{
-    background: {COLORS["surface"]};
-    border: 1px solid {COLORS["border"]};
-    border-radius: 10px;
-    color: {COLORS["text"]};
-    font-size: 11px;
-    padding: 0 12px;
-}}
-QPushButton#dbGhost:hover {{
-    background: {COLORS["input"]};
-    border-color: {COLORS["border_strong"]};
 }}
 QPushButton#dbPrimary {{
     background: {COLORS["primary"]};

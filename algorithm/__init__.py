@@ -35,6 +35,7 @@ from algorithm.regression import (
     run_logistic_regression,
 )
 from algorithm.nested_validation import NestedCVResult, nested_cross_validate
+from algorithm.descriptive import FullStatistics, build_full_statistics
 from algorithm.random_forest import (
     ALGORITHM_VERSION as RANDOM_FOREST_ALGORITHM_VERSION,
     RandomForestError,
@@ -119,6 +120,8 @@ __all__ = [
     "REGRESSION_ALGORITHM_VERSION",
     "build_workbench",
     "build_workbench_from_csv",
+    "FullStatistics",
+    "build_full_statistics",
     "load_dataset",
     "run_logistic_regression",
     "NestedCVResult",

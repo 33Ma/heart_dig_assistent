@@ -1,0 +1,5 @@
+# Insert the browser-control tools into this profile.
+- insert:
+    - id: browser-control
+      name: '@local/browser-control'
+      config: {}

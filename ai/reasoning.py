@@ -27,6 +27,9 @@ LEVEL_LABELS = {
 LEVELS = tuple(LEVEL_LABELS)
 _BUDGETS = {"low": 1024, "medium": 4096, "high": 8192}
 
+# 自建 LoRA 接入点：doubao-seed-2.0-lite 的微调产物，推理参数与基座一致（豆包档位）。
+EP_DOUBAO_LITE_CARDIO = "ep-20261130203249-gdvvt"
+
 
 @dataclass(frozen=True)
 class ReasoningSupport:
@@ -85,7 +88,7 @@ def reasoning_support(provider: ProviderConfig, model: str) -> ReasoningSupport:
         return ReasoningSupport("thinking_effort", ("none", "high", "max"), "GLM 5.2 的有效档位为关闭/高/最高。")
     if _matches(name, ("glm-4.5", "glm-4.5-air", "glm-4.6", "glm-4.7", "glm-5", "glm-5.1", "glm-5-turbo", "glm-5v-turbo")):
         return ReasoningSupport("thinking_toggle", ("none", "enabled"), "此模型仅支持开启/关闭思考，没有低中高档位。")
-    if _matches(name, ("doubao-seed-2-1-pro", "doubao-seed-2-1-lite", "doubao-seed-2-1-turbo", "doubao-seed-2-0-pro", "doubao-seed-2-0-lite", "doubao-seed-2-0-mini", "doubao-seed-evolving", "doubao-seed-character", "doubao-seed-1-6")):
+    if _matches(name, ("doubao-seed-2-1-pro", "doubao-seed-2-1-lite", "doubao-seed-2-1-turbo", "doubao-seed-2-0-pro", "doubao-seed-2-0-lite", "doubao-seed-2-0-mini", "doubao-seed-evolving", "doubao-seed-character", "doubao-seed-1-6", EP_DOUBAO_LITE_CARDIO)):
         # 1.6 first supported effort in the 251015 revision, not 250615.
         if name.startswith("doubao-seed-1-6") and name != "doubao-seed-1-6-251015":
             return ReasoningSupport("thinking_toggle", ("none", "enabled"), "此版本仅核验了开启/关闭思考；不发送推理档位。")

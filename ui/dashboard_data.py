@@ -7,18 +7,18 @@ DataFrame and the algorithms never import Qt.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from algorithm import WorkbenchPayload, build_workbench_from_csv
+from algorithm import Dataset, WorkbenchPayload, build_workbench, load_dataset
 from algorithm.schema import REQUIRED_COLUMNS
 from algorithm.stats import format_number
 from ui.theme import COLORS, rgba
 
 APP_TITLE = "Cleveland 心脏风险分析工作台"
 DATASET_NAME = "Cleveland 数据集"
-DOCTOR_NAME = "林医生"
-DOCTOR_ROLE = "心内科  数据分析员"
+DOCTOR_NAME = "当前账号"
+DOCTOR_ROLE = "本机账号"
 OVERVIEW_TITLE = "数据集风险总览"
 
 
@@ -83,6 +83,7 @@ class RiskSlice:
     label: str
     percent: float
     color: str
+    count: int = 0
     key: str = ""
 
 
@@ -96,7 +97,7 @@ class DashboardData:
     dataset_tooltip: str = ""
     doctor: str = DOCTOR_NAME
     doctor_role: str = DOCTOR_ROLE
-    status: str = "正在载入数据集…"
+    status: str = "正在读取数据集…"
     overview_title: str = OVERVIEW_TITLE
     overview_subtitle: str = ""
     insight: str = ""
@@ -113,6 +114,7 @@ class DashboardData:
     positive_note: str = ""
     target_positive: str = ""
     source_tooltip: str = ""
+    analysis_dataset: Dataset | None = field(default=None, repr=False, compare=False)
 
 
 #: Icon, colour and tint for each KPI key returned by the algorithm.
@@ -176,6 +178,7 @@ def to_dashboard(
     *,
     dataset_name: str | None = None,
     dataset_source: str | None = None,
+    analysis_dataset: Dataset | None = None,
 ) -> DashboardData:
     """Map an algorithm payload onto the presentation model.
 
@@ -191,10 +194,11 @@ def to_dashboard(
     overall_rate = format_number(payload.positive_rate)
 
     return DashboardData(
+        analysis_dataset=analysis_dataset,
         dataset=dataset_name or DATASET_NAME,
         dataset_tooltip=dataset_source or "",
-        subtitle=f"{payload.total} 例临床样本 · {len(REQUIRED_COLUMNS)} 项心脏风险特征",
-        status=f"数据集已载入  {payload.total} 例",
+        subtitle=f"{payload.total} 例临床样本 · {len(REQUIRED_COLUMNS) - 1} 项心脏风险特征",
+        status=f"已读取数据集  {payload.total} 例",
         overview_subtitle=(
             f"{payload.total} 例样本中 {payload.positive} 例阳性，"
             f"51-70 岁人群阳性率升至 {band_low}%-{band_high}%"
@@ -247,6 +251,7 @@ def to_dashboard(
                 label=f"{item.label}  {format_number(item.percent)}%",
                 percent=item.percent,
                 color=COLORS[_SLICE_COLORS.get(item.key, "text_muted")],
+                count=item.count,
                 key=item.key,
             )
             for item in payload.target_slices
@@ -358,11 +363,11 @@ def load_dashboard(
 ) -> DashboardData:
     """Load the default (or given) CSV and adapt it for the workbench."""
 
-    payload = (
-        build_workbench_from_csv(path) if path is not None else build_workbench_from_csv()
-    )
+    dataset = load_dataset(path) if path is not None else load_dataset()
+    payload = build_workbench(dataset)
     return to_dashboard(
         payload,
+        analysis_dataset=dataset,
         dataset_name=dataset_name,
         dataset_source=str(path) if path is not None else "",
     )

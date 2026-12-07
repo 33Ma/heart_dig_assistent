@@ -1,0 +1,93 @@
+{
+  "status": "PASS",
+  "total": 1600,
+  "original": 1000,
+  "added": 600,
+  "categories": {
+    "结构化解释": 560,
+    "概念问答": 400,
+    "异常边界": 320,
+    "多轮纠错": 160,
+    "引用安全格式UI": 160
+  },
+  "added_categories": {
+    "概念问答": 150,
+    "多轮纠错": 60,
+    "异常边界": 120,
+    "引用安全格式UI": 60,
+    "结构化解释": 210
+  },
+  "split_counts": {
+    "train": {
+      "结构化解释": 448,
+      "概念问答": 320,
+      "异常边界": 256,
+      "多轮纠错": 128,
+      "引用安全格式UI": 128
+    },
+    "validation": {
+      "结构化解释": 56,
+      "概念问答": 40,
+      "异常边界": 32,
+      "多轮纠错": 16,
+      "引用安全格式UI": 16
+    },
+    "test": {
+      "结构化解释": 56,
+      "概念问答": 40,
+      "异常边界": 32,
+      "多轮纠错": 16,
+      "引用安全格式UI": 16
+    }
+  },
+  "scenario_groups": 200,
+  "variants_per_group": 8,
+  "original_partition_changed": 0,
+  "unique_full_inputs": 1600,
+  "unique_user_turn_sequences": 1600,
+  "unique_final_answers": 1469,
+  "cross_split_group_overlap": 0,
+  "multi_turn_samples": 160,
+  "assistant_messages": 1760,
+  "strict_json_outputs_checked": 74,
+  "new_numeric_assertions_recomputed": 123,
+  "pe_expansion_tasks": 600,
+  "few_shot_examples_per_task": 2,
+  "examples_from_old_train_only": true,
+  "online_doubao_generation": false,
+  "expert_reviewed": false,
+  "method": "前缀+2-shot提示设计；本助手离线编写新任务与标注、规则计算数值；未调用豆包API",
+  "limits": [
+    "1000到1600增加的是变体和任务覆盖，独立场景组仍为200个",
+    "不是在线豆包批量生成的原始响应，PE提示可导出复用",
+    "自动检查不等于医学专家审校、全部语义准确或泛化提升",
+    "测试保持原场景分区，用于内部开发，仍需独立真实任务评价"
+  ],
+  "original_file_sha256": {
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\01_结构化算法结果解释_350条.jsonl": "081aefcd2397f295365f837090e7b2081d0cf6f463d84052836925dd9366d9e6",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\01_结构化算法结果解释_350条.md": "10b7d729d02409b868125040f98308945a0ac8a25431094173c631d8cc67c719",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\02_指标算法特征概念问答_250条.jsonl": "5f3e4022ebe311114221d25e67c0973d0e878b5f964501289b3cbdf2e46d8172",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\02_指标算法特征概念问答_250条.md": "198381210de57a08c9b3ff026c23ae7f31cc6e59dd1b757a591933d97c71f767",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\03_异常缺失边界拒答_200条.jsonl": "1bff0711b592235149926d0dcdb163e17b90a1e92ee8baa99025aad6e6273c4b",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\03_异常缺失边界拒答_200条.md": "0e7ec893a637f04302cbc7902e57ad616f61385cba8ea0c5fd37b837033bebfc",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\04_多轮追问用户纠错_100条.jsonl": "8d9f233afb074f45addc5eeaf30c51d302088174276eb34f6188b766ae0ff9b2",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\04_多轮追问用户纠错_100条.md": "d4ac975f3536c254de33d7c30cee5a1ec0c394f9a71e70b15565efc7ad94c98c",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\05_引用安全格式UI_100条.jsonl": "e78513b525632dea317fdf6da6a1d785fbd734dc78fcd3b9f22544fb7db3ca29",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\05_引用安全格式UI_100条.md": "f377ed66654a9cfe0affd6d06bfa1db30f295847435d57a13e431356c5895db9",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\README_语料说明.md": "ec7184f1a957f3f522f7fafa71be18acfe1ea6f3765051d6f8e325264672586e",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\test_100条.jsonl": "487379a5da38699a0ce6c9c41e04c3618a8c276a2d06a3de3509d875bd04a633",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\test_行号索引.jsonl": "a1707d1a7cc2f1403bf79250b0407019d8e10712488fcf5368e772bdae008128",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\train_800条.jsonl": "fb115f3c0bf4ecd72b06f69c16f7452b7f6d4da0f848f90f4ee1f848f2a46e63",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\train_行号索引.jsonl": "d7afa1183f975962ab2af6baeca8d32340c18aace23ea54fe043038c4acb6a7a",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\validation_100条.jsonl": "d4a41832d0d7bb1e67b93b3341c41a0a0e92091cae9f2fe50de846605ed9a169",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\validation_行号索引.jsonl": "30df84aaf371a1149da4ad530a2df74e2660d5887eaefcd72f4bfe0d66b33afc",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\全部语料_1000条.jsonl": "c745a24b4c236a9df66fe3e9a0d5e03c1b72721bc5ab23d3d7e9d933d1ac7580",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\自动校验报告.json": "5c780572018829220169f904c7319ce3443665729710fa2870c6b49567254acb",
+    "D:\\code\\large_model_softs\\heart_dig_assistent\\heart_dig_assistent\\ai\\微调语料\\其他微调语料\\语料元数据_1000条.jsonl": "0cdb7213a130050d2bab55b0a693739815c8aaf1a9baccee61eed5ea6e10c89f"
+  },
+  "builder_sha256": {
+    "pe_structured_expansion.py": "f134df4d3d00224f28bfc0dd9d679fccc2e88cc981b31430c277cc5a1bc24148",
+    "pe_task_expansion.py": "5a177ac4f6c7230aa1be25676d67c090e5647242cdca23c2cdf6e19ebd1936d5",
+    "expand_1600.py": "876a6ddbcf02035449f10df57e6de0982b981639e038fd8433fc101dd9298924"
+  }
+}

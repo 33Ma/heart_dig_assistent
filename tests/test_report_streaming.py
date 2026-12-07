@@ -91,6 +91,28 @@ class ReportStreamingTest(unittest.TestCase):
                     state,
                 )
 
+    def test_partial_sse_error_discards_incomplete_report(self) -> None:
+        stream = (
+            'data: {"choices":[{"delta":{"content":"## 未完成的报告"}}]}\n\n'
+            'data: {"error":{"message":"余额不足"}}\n\n'
+            'data: [DONE]\n\n'
+        ).encode("utf-8")
+        state = ReportState(record=SimpleNamespace())
+        service = AIReportService(timeout=10)
+
+        with patch(
+            "ai.report_generator.urllib.request.urlopen",
+            return_value=StreamingResponse(stream),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "余额不足"):
+                service._request_report(
+                    self.provider,
+                    "test-key",
+                    "base",
+                    "生成报告",
+                    state,
+                )
+
     def test_reasoning_only_sse_has_actionable_error(self) -> None:
         stream = 'data: {"choices":[{"delta":{"reasoning_content":"正在分析"}}]}\n\ndata: [DONE]\n\n'.encode("utf-8")
         state = ReportState(record=SimpleNamespace())

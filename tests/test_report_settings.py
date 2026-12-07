@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from ai.providers import CUSTOM_PROVIDER, chat_endpoint, models_endpoint
@@ -17,6 +18,7 @@ from ai.report_settings import (
     save_report_settings,
     session_api_key,
 )
+from ui.main_dashboard import MainDashboard
 
 
 class _FakeStore:
@@ -97,6 +99,7 @@ class ReportSettingsTest(unittest.TestCase):
             )
         )
         self.assertEqual(config.report_model(None, advanced=False), "gpt-4o-mini")
+        self.assertEqual(config.report_model(None, advanced=True), "gpt-4.1")
         self.assertEqual(config.report_model("gpt-4.1", advanced=False), "gpt-4.1")
 
     def test_api_key_resolution_prefers_manual_then_session_then_env(self) -> None:
@@ -119,6 +122,18 @@ class ReportSettingsTest(unittest.TestCase):
             chat_endpoint("https://api.anthropic.com/v1/messages", "anthropic"),
             "https://api.anthropic.com/v1/messages",
         )
+
+    def test_saved_settings_are_kept_by_the_dashboard_report_bridge(self) -> None:
+        saved = ReportProviderSettings(
+            provider="OpenAI",
+            protocol="openai",
+            base_url="https://api.openai.com/v1",
+            model="gpt-4o-mini",
+            api_key="session-key",
+        )
+        dashboard = SimpleNamespace(_report_settings_override=None, show_toast=lambda _text: None)
+        MainDashboard._on_report_settings_saved(dashboard, saved)
+        self.assertIs(dashboard._report_settings_override, saved)
 
 
 if __name__ == "__main__":
