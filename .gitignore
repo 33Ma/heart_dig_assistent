@@ -11,6 +11,10 @@ env/
 build/
 dist/
 
+# 发布的 Windows 打包产物（走 Git LFS，见 .gitattributes）
+!dist/CardioScope-storage-fix-20261207-r3/
+!dist/CardioScope-storage-fix-20261207-r3/**
+
 # Qt Creator / IDE generated files
 .qtcreator/
 pyproject.toml.user
